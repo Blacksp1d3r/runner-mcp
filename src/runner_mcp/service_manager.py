@@ -22,7 +22,6 @@ from .local_process_facts import LocalProcessFactsUnavailable, read_current_linu
 from .local_self_tcp_facts import read_current_self_tcp_listeners
 from .operational_safety import ActionClass, OperatorSafetyGuard
 
-
 SERVICE_READINESS_GRACE_SECONDS = 10.0
 SERVICE_READINESS_POLL_SECONDS = 0.25
 

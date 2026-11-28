@@ -44,3 +44,18 @@ cases and four exact-denial controls. Narrow local correction plus prior
 49 boundary cases: 65/65 PASS using synthetic authority/host, no host access
 for the new cases. New canonical tests and full exact-head CI are required.
 No deployed failure asserted, no new authority or live action.
+
+## Lifetime hold cannot become ready in the same generation (0.1.206)
+
+F35 [review](https://github.com/Blacksp1d3r/Runner-Fabric/issues/1400#issuecomment-7245490217)
+identified that #1050's process-lifetime hold cannot be removed by changing
+environment, and the baseline executor/store refuse repeated candidate start.
+A distinct stopped-held -> fresh-ready phase under the same owner/fence
+is necessary. No observed deployed failure. The new optional sealed ready
+profile preserves the candidate artifact and original rollback custody;
+explicit prior receipt/generation lineage and distinct phase names prevent
+a disguised replay. 48 local source tests cover the synthetic full cycle,
+phase/receipt mismatch, missing original/held absence, selector/custody,
+guard loss, same-generation rejection and uncertain result. Existing isolated
+systemd qualification extends the same disposable unit, not a new service.
+Actual owner/phase-store/native profile integration remains mandatory.

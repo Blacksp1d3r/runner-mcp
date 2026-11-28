@@ -20,6 +20,8 @@ from runner_mcp.bounded_maintenance_executor import (
     Observation,
     Outcome,
     Phase,
+    Promotion,
+    PromotionLineage,
     Release,
     Request,
 )
@@ -36,6 +38,7 @@ RestartSec=1
 WantedBy=default.target
 """
 CANDIDATE = ORIGINAL.replace(b"/usr/bin/sleep 300", b"/usr/bin/sleep 301")
+READY = CANDIDATE + b"\n# synthetic separately sealed ready selector\n"
 PROPERTIES = (
     "LoadState", "ActiveState", "MainPID", "NeedDaemonReload",
     "ExecStart", "FragmentPath", "ControlGroup",
@@ -91,7 +94,8 @@ def artifact(seconds):
 
 
 class DisposableHost:
-    def __init__(self):
+    def __init__(self, promotion=False):
+        self.promotion = promotion
         self.path = Path.home() / ".config/systemd/user" / UNIT
         self.manager = manager()
         self.boot = boot()
@@ -99,6 +103,8 @@ class DisposableHost:
         self.original = Release(sha(ORIGINAL), artifact(300))
         self.candidate = Release(sha(CANDIDATE), artifact(301))
         self.receipt_digest = sha(ORIGINAL + CANDIDATE)
+        self.ready = Release(sha(READY), artifact(301))
+        self.ready_receipt_digest = sha(ORIGINAL + CANDIDATE + READY)
 
     def fixture_bytes(self):
         require(
@@ -107,14 +113,17 @@ class DisposableHost:
             "fixture unit identity",
         )
         value = self.path.read_bytes()
-        require(value in (ORIGINAL, CANDIDATE), "unexpected fixture bytes")
+        allowed = (ORIGINAL, CANDIDATE, READY) if self.promotion else (ORIGINAL, CANDIDATE)
+        require(value in allowed, "unexpected fixture bytes")
         return value
 
     def observe(self):
         require(manager() == self.manager and boot() == self.boot, "manager drift")
         raw = self.fixture_bytes()
         seconds = 300 if raw == ORIGINAL else 301
-        release = self.original if raw == ORIGINAL else self.candidate
+        release = self.original if raw == ORIGINAL else (
+            self.candidate if raw == CANDIDATE else self.ready
+        )
         current = props()
         require(
             current["FragmentPath"] == str(self.path)
@@ -169,7 +178,9 @@ class DisposableHost:
                     if len(columns) >= 10 and columns[3] == "0A":
                         require(f"socket:[{columns[9]}]" not in held, "fixture listener")
             require(generation(pid) == process, "process generation drift")
-            identity, ready = release.artifact_digest, "ready"
+            identity = release.artifact_digest
+            # Synthetic readiness label only; not an HTTP hold proof.
+            ready = "held" if self.promotion and raw == CANDIDATE else "ready"
         else:
             require(state == "inactive" and pid == 0 and empty, "fixture not stopped")
             process, identity, ready = None, None, "not-running"
@@ -183,7 +194,7 @@ class DisposableHost:
             process, identity, "absent", empty, pending, True, state, ready,
             custody=CustodyProof(
                 CustodyState.ORIGINAL if raw == ORIGINAL else CustodyState.CANDIDATE,
-                self.receipt_digest,
+                self.ready_receipt_digest if raw == READY else self.receipt_digest,
             ),
         )
 
@@ -218,8 +229,14 @@ class DisposableHost:
     def select_candidate(self):
         self.replace(ORIGINAL, CANDIDATE)
 
+    def select_ready_candidate(self):
+        require(self.promotion, "promotion not enabled")
+        self.replace(CANDIDATE, READY)
+
     def select_original(self):
-        self.replace(CANDIDATE, ORIGINAL)
+        previous = self.fixture_bytes()
+        require(previous in (CANDIDATE, READY), "unexpected restore preimage")
+        self.replace(previous, ORIGINAL)
 
 
 class DisposableAuthority:
@@ -228,6 +245,8 @@ class DisposableAuthority:
     def __init__(self):
         self.used = set()
         self.current = None
+        self.previous = None
+        self.held_generation = None
 
     def revalidate(self, request):
         require(self.current == request, "fixture reservation changed")
@@ -235,22 +254,26 @@ class DisposableAuthority:
     def execute_once(self, request, action):
         if request.phase in self.used:
             return Outcome("BLOCKED", "fixture-replay")
+        if request.lineage is not None:
+            require(
+                request.lineage == PromotionLineage(self.held_generation, self.previous),
+                "fixture predecessor receipt drift",
+            )
         self.used.add(request.phase)
         self.current = request
         try:
-            return action(self)
+            result = action(self)
+            if result.state == "OBSERVED":
+                self.previous = sha(repr((request, result)).encode())
+                if request.phase is Phase.START_CANDIDATE:
+                    self.held_generation = result.after.generation
+            return result
         finally:
             self.current = None
 
 
-def main():
-    require(
-        os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        and os.geteuid() != 0 and Path("/proc/1/comm").read_text().strip() == "systemd",
-        "STOP: not the existing disposable CI target",
-    )
-    host = DisposableHost()
+def qualify_cycle(promotion=False):
+    host = DisposableHost(promotion)
     require(host.fixture_bytes() == ORIGINAL, "original fixture absent")
     state = props()
     require(
@@ -266,35 +289,71 @@ def main():
     require(old is not None, "old fixture generation absent")
     binding = Binding(
         "disposable-operation", "disposable-owner", 1, "disposable-registry",
-        sha(ORIGINAL + CANDIDATE), "disposable-fixture", host.manager,
-        host.original, host.candidate, old, False, receipt_digest=host.receipt_digest,
+        sha(ORIGINAL + CANDIDATE + READY if promotion else ORIGINAL + CANDIDATE),
+        "disposable-fixture", host.manager, host.original, host.candidate, old, False,
+        candidate_readiness="held" if promotion else "ready",
+        receipt_digest=host.receipt_digest,
+        promotion=Promotion(host.ready, host.ready_receipt_digest) if promotion else None,
     )
     authority = DisposableAuthority()
     executor = BoundedMaintenanceExecutor(binding=binding, host=host, authority=authority)
 
-    def execute(phase, retired):
-        result = executor.execute(Request(binding, phase, host.observe(), retired))
+    def execute(phase, retired, lineage=None):
+        result = executor.execute(Request(binding, phase, host.observe(), retired, lineage))
         require(result.state == "OBSERVED" and result.after is not None,
                 f"fixture phase failed: {phase.value}:{result.reason}")
         return result.after
 
     stopped = execute(Phase.STOP_ORIGINAL, old)
     require(stopped.cgroup_empty and host.generation_absent(old), "old fixture not gone")
-    candidate = execute(Phase.START_CANDIDATE, old).generation
+    started = execute(Phase.START_CANDIDATE, old)
+    candidate = started.generation
     require(candidate is not None and candidate != old, "candidate generation missing")
-    execute(Phase.STOP_CANDIDATE, candidate)
-    restored = execute(Phase.RESTORE_ORIGINAL, candidate).generation
+    retired = candidate
+    lineage = None
+    if promotion:
+        require(started.readiness == "held", "held fixture not observed")
+
+        def predecessor():
+            return PromotionLineage(candidate, authority.previous)
+
+        execute(Phase.STOP_HELD_FOR_PROMOTION, candidate, predecessor())
+        ready = execute(Phase.START_READY_CANDIDATE, candidate, predecessor())
+        require(
+            ready.generation is not None and ready.generation not in (old, candidate)
+            and ready.readiness == "ready" and host.fixture_bytes() == READY,
+            "fresh ready fixture not observed",
+        )
+        retired = ready.generation
+        execute(Phase.STOP_READY_CANDIDATE, retired, predecessor())
+        lineage = predecessor()
+    else:
+        execute(Phase.STOP_CANDIDATE, candidate)
+    restored = execute(Phase.RESTORE_ORIGINAL, retired, lineage).generation
     require(
-        restored is not None and restored not in (old, candidate)
+        restored is not None and restored not in (old, candidate, retired)
         and host.fixture_bytes() == ORIGINAL
-        and host.generation_absent(old) and host.generation_absent(candidate),
+        and host.generation_absent(old) and host.generation_absent(candidate)
+        and host.generation_absent(retired),
         "original fixture recovery not proved",
     )
     # Return to the outer test's inactive, byte-identical fixture prestate.
     host.stop()
     require(host.observe().cgroup_empty and host.generation_absent(restored),
             "fixture cleanup not proved")
+
+
+def main():
+    require(
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and os.geteuid() != 0 and Path("/proc/1/comm").read_text().strip() == "systemd",
+        "STOP: not the existing disposable CI target",
+    )
+    qualify_cycle()
     print("F35_DISPOSABLE_SYSTEMD_STOP_START_RESTORE=PASS")
+    qualify_cycle(promotion=True)
+    print("F35_DISPOSABLE_SYSTEMD_HELD_TO_READY_RESTORE=PASS")
     print("F35_ACTUAL_FABRIC_AUTHORITY=NOT_TESTED")
 
 

@@ -11,7 +11,7 @@ lease (F35 exact-source review #341 comment 7243939773). Do not extend its
 public alias API. The fixed coding worker actuator and root ACL revocation
 actor have DIFFERENT scopes and cannot be reused as live privileges.
 
-The private executor accepts four phases for one locally prebound target:
+The private executor accepts four baseline phases for one locally prebound target:
 STOP_ORIGINAL, START_CANDIDATE, STOP_CANDIDATE, RESTORE_ORIGINAL. F35 retains
 multi-service ordering, ingress/producer/worker exclusion, the actual
 operation/owner/fence and prior durable phase receipts. No new service,
@@ -104,3 +104,35 @@ when the returned receipt is missing, contradictory or repeated, even if
 the local callback attempted nothing. An exact matching BLOCKED receipt
 retains the no-effect classification. This does not create another
 reservation or permit retry/recovery without the existing owner.
+
+## Optional held-to-ready promotion (new plan only)
+
+F35's exact #1050 review established that the deny-only middleware is fixed
+for the process lifetime. Reusing START_CANDIDATE or relabeling the same
+generation is not a valid promotion. The optional private Promotion binds a
+distinct ready selector of the SAME candidate artifact and a separate exact
+native custody receipt. No arbitrary profile or caller-supplied path.
+
+The explicit sequence after the observed held start is
+STOP_HELD_FOR_PROMOTION -> START_READY_CANDIDATE. A later rollback uses
+STOP_READY_CANDIDATE -> RESTORE_ORIGINAL. Rollback before ready start
+retains the existing STOP_CANDIDATE (or already stopped held) and original
+recovery. Each promotion phase and rollback from the planned candidate
+requires PromotionLineage: exact held generation and prior durable owner
+receipt digest. The original and held generations must be absent before
+and after subsequent effects; ready start and restoration require a fresh
+generation. Ambiguous start is HOLD until owner reconciliation; no guessing
+an absent ready generation. Native ready publication must keep the original
+preimage/recovery custody intact; the original receipt is never rebound.
+
+The existing Fabric authority must check actual predecessor receipts and
+generation lineage, same operation/fence/plan/topology and effective
+cross-role exclusions before accepting each phase. A digest's syntax is
+not authentication; local observation alone cannot authorize promotion.
+Keep ingress/producer/poll/LAB exclusion through joint terminal acceptance.
+The new request/binding shape is for a new prebound plan; no reinterpretation
+or reuse of an earlier serialized operation/receipt chain. Existing four
+phase callers with no promotion retain their source behavior, subject to
+the unchanged existing authority. No new scheduler, store, service or
+public tool. The existing disposable systemd fixture also exercises actual
+stop/start/new PID/selector/recovery with synthetic held/ready labels only.

@@ -186,11 +186,11 @@ class FabricPhaseAuthority(Protocol):
 
 
 def _token(value: object) -> bool:
-    return isinstance(value, str) and _TOKEN.fullmatch(value) is not None
+    return type(value) is str and _TOKEN.fullmatch(value) is not None
 
 
 def _digest(value: object) -> bool:
-    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+    return type(value) is str and _DIGEST.fullmatch(value) is not None
 
 
 def _generation(value: object) -> bool:
@@ -223,6 +223,7 @@ def _binding(value: object) -> bool:
         and value.original.selector_digest != value.candidate.selector_digest
         and _generation(value.original_generation)
         and type(value.listener_required) is bool
+        and type(value.candidate_readiness) is str
         and value.candidate_readiness in ("ready", "held")
         and _digest(value.receipt_digest)
         and (
@@ -273,9 +274,41 @@ def _start_custody(binding: Binding, observed: Observation, release: Release) ->
     return _release_custody(binding, observed, release)
 
 
+def _observation(value: object) -> bool:
+    # Dataclass equality is safe only after every nested value has been
+    # checked. A str subclass or arbitrary object can override equality.
+    return (
+        type(value) is Observation
+        and all(_token(x) for x in (value.target, value.manager, value.boot))
+        and _digest(value.selector_digest)
+        and (value.generation is None or _generation(value.generation))
+        and (value.artifact_digest is None or _digest(value.artifact_digest))
+        and type(value.listener) is str and value.listener in ("owned", "absent")
+        and type(value.cgroup_empty) is bool
+        and type(value.pending_jobs) is int and value.pending_jobs >= 0
+        and type(value.unit_loaded) is bool
+        and type(value.state) is str and value.state in ("active", "inactive")
+        and type(value.readiness) is str and value.readiness in ("ready", "held", "not-running")
+        and type(value.need_daemon_reload) is bool
+        and type(value.custody) is CustodyProof
+        and type(value.custody.state) is CustodyState
+        and _digest(value.custody.receipt_digest)
+    )
+
+
+def _outcome(value: object) -> bool:
+    return (
+        type(value) is Outcome
+        and type(value.state) is str and value.state in ("BLOCKED", "HOLD", "OBSERVED")
+        and type(value.reason) is str
+        and type(value.attempted) is bool
+        and (value.after is None or _observation(value.after))
+    )
+
+
 def _identity(binding: Binding, observed: object) -> bool:
     return (
-        type(observed) is Observation
+        _observation(observed)
         and observed.target == binding.target
         and observed.manager == binding.manager
         and observed.boot == binding.original_generation.boot
@@ -315,7 +348,7 @@ def _stopped(binding: Binding, observed: object, release: Release) -> bool:
 
 def _valid_request(binding: Binding, request: object) -> bool:
     if (
-        type(request) is not Request or not _binding(request.binding)
+        type(request) is not Request or not _binding(binding) or not _binding(request.binding)
         or request.binding != binding or type(request.phase) is not Phase
         or not _generation(request.retired)
         or request.retired.boot != binding.original_generation.boot
@@ -445,9 +478,9 @@ class BoundedMaintenanceExecutor:
                 try:
                     check_guard()
                     before = self._host.observe()
-                    if before != request.expected_before or not _valid_request(
+                    if not _valid_request(
                         binding, replace(request, expected_before=before)
-                    ):
+                    ) or before != request.expected_before:
                         receipt = Outcome("BLOCKED", "preimage-drift")
                         return receipt
                     phase = request.phase
@@ -566,7 +599,7 @@ class BoundedMaintenanceExecutor:
         with lock:
             closed = True
             if repeated or (
-                invoked and (type(returned) is not Outcome or receipt is None or returned != receipt)
+                invoked and (not _outcome(returned) or receipt is None or returned != receipt)
             ):
                 # A local no-effect callback is not a durable authority receipt.
                 # A contradictory, missing or repeated result requires reconciliation.
@@ -575,8 +608,7 @@ class BoundedMaintenanceExecutor:
                 # A prior reservation may already have produced effects. A
                 # missing callback is not proof that the phase is safe to retry.
                 if (
-                    type(returned) is Outcome
-                    and type(returned.state) is str
+                    _outcome(returned)
                     and returned.state == "BLOCKED"
                     and returned.attempted is False
                     and returned.after is None

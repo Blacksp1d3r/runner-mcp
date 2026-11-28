@@ -149,9 +149,13 @@ def test_authenticated_mcp_asgi_latency_and_session_fail_closed(tmp_path: Path) 
 
 @contextmanager
 def _native_tcp_server(
-    tmp_path: Path, *, http_protocol: str | type = "auto"
+    tmp_path: Path, *, http_protocol: str | type = "auto", bind_mode: str = "prebound_tcp"
 ) -> Iterator[tuple[str, Settings]]:
-    """One disposable server fixture shared by native transport tests."""
+    """Use a correctly typed TCP socket or the normal Uvicorn bind path.
+
+    The proto=0 variant is intentionally retained only as a diagnostic control.
+    """
+    assert bind_mode in {"prebound_tcp", "prebound_unspecified", "uvicorn_bind"}
     project = tmp_path / "tcp-project"
     project.mkdir()
     registry = ProjectRegistry(
@@ -161,10 +165,12 @@ def _native_tcp_server(
             )
         }
     )
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    proto = 0 if bind_mode == "prebound_unspecified" else socket.IPPROTO_TCP
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, proto) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
-        endpoint = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+        port = listener.getsockname()[1]
+        endpoint = f"http://127.0.0.1:{port}/mcp"
         settings = replace(
             _settings(tmp_path), resource_url=endpoint, rate_limit_per_minute=120
         )
@@ -173,17 +179,26 @@ def _native_tcp_server(
             uvicorn.Config(
                 app, log_level="critical", access_log=False, lifespan="on",
                 timeout_graceful_shutdown=2, http=http_protocol,
+                host="127.0.0.1", port=port, proxy_headers=False,
             )
         )
-        thread = threading.Thread(
-            target=server.run, kwargs={"sockets": [listener]}, daemon=True
-        )
+        run_kwargs = {"sockets": [listener]}
+        if bind_mode == "uvicorn_bind":
+            # Release the temporary reservation so Uvicorn binds its own socket.
+            # If another process wins the port, startup must fail; never connect
+            # before this exact server has reported and verified its own bind.
+            listener.close()
+            run_kwargs = {}
+        thread = threading.Thread(target=server.run, kwargs=run_kwargs, daemon=True)
         thread.start()
         try:
             deadline = time.monotonic() + 10
             while not server.started and thread.is_alive() and time.monotonic() < deadline:
                 time.sleep(0.01)
             assert server.started and thread.is_alive()
+            assert len(server.servers) == 1
+            assert len(server.servers[0].sockets) == 1
+            assert server.servers[0].sockets[0].getsockname() == ("127.0.0.1", port)
 
             yield endpoint, settings
         finally:
@@ -314,7 +329,8 @@ class _LoopbackReuseTransport:
         return response
 
 
-def test_native_paired_http_reuse(tmp_path: Path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("bind_mode", ["prebound_tcp", "uvicorn_bind"])
+def test_native_paired_http_reuse(tmp_path: Path, monkeypatch, capsys, bind_mode: str) -> None:
     """Compare only the HTTP opener on the same genuine read-only MCP app.
 
     Keep the real LocalMCPClient framing, authentication, session checks and
@@ -324,7 +340,7 @@ def test_native_paired_http_reuse(tmp_path: Path, monkeypatch, capsys) -> None:
     cpu_samples: dict[str, list[int]] = {"fresh_tcp": [], "reused_tcp": []}
     repetitions = 20
     warmup = 3
-    with _native_tcp_server(tmp_path) as (endpoint, settings):
+    with _native_tcp_server(tmp_path, bind_mode=bind_mode) as (endpoint, settings):
         config = LocalMCPConfig(
             endpoint=endpoint, bearer_token="x" * 32, request_timeout_seconds=5
         )
@@ -386,6 +402,7 @@ def test_native_paired_http_reuse(tmp_path: Path, monkeypatch, capsys) -> None:
     size = len(json.dumps(expected, separators=(",", ":")).encode("utf-8"))
     metrics = {
         "scope": "paired_native_mcp_disposable_loopback_not_production",
+        "bind_mode": bind_mode,
         "pairs": repetitions,
         "warmup_per_transport": warmup,
         "reused_tcp_connections_before_stale": connection_count,
@@ -447,7 +464,10 @@ class _DiagnosticReuseTransport(_LoopbackReuseTransport):
 
 
 @pytest.mark.skipif(not hasattr(socket, "TCP_QUICKACK"), reason="Linux TCP_QUICKACK unavailable")
-def test_native_tcp_delayed_ack_diagnostic(tmp_path: Path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("bind_mode", ["prebound_unspecified", "prebound_tcp", "uvicorn_bind"])
+def test_native_tcp_delayed_ack_diagnostic(
+    tmp_path: Path, monkeypatch, capsys, bind_mode: str
+) -> None:
     """Localize the observed plateau with actual socket and response-stage evidence.
 
     Use the same real H11 application for both modes. The only intervention is
@@ -470,7 +490,9 @@ def test_native_tcp_delayed_ack_diagnostic(tmp_path: Path, monkeypatch, capsys) 
         label: {"total": [], "headers": [], "body": []} for label in labels
     }
     framing: dict[str, set[tuple[str, bool]]] = {label: set() for label in labels}
-    with _native_tcp_server(tmp_path, http_protocol=ObservedH11Protocol) as (endpoint, settings):
+    with _native_tcp_server(
+        tmp_path, http_protocol=ObservedH11Protocol, bind_mode=bind_mode
+    ) as (endpoint, settings):
         config = LocalMCPConfig(
             endpoint=endpoint, bearer_token="x" * 32, request_timeout_seconds=5
         )
@@ -523,6 +545,8 @@ def test_native_tcp_delayed_ack_diagnostic(tmp_path: Path, monkeypatch, capsys) 
 
     # Two accepted sockets, one per client; neither may silently reconnect.
     assert len(server_nodelay) == 2 and all(value in {0, 1} for value in server_nodelay)
+    if bind_mode != "prebound_unspecified":
+        assert server_nodelay == [1, 1], "proper TCP sockets must enable NODELAY"
     audit = [
         json.loads(line)
         for line in settings.audit_log.read_text(encoding="utf-8").splitlines()
@@ -534,6 +558,7 @@ def test_native_tcp_delayed_ack_diagnostic(tmp_path: Path, monkeypatch, capsys) 
     assert framing["default"] == framing["quickack_after_headers"]
     metrics = {
         "scope": "native_disposable_h11_socket_diagnostic_not_production",
+        "bind_mode": bind_mode,
         "pairs": repetitions,
         "audit_count": len(successful),
         "server_nodelay": server_nodelay,

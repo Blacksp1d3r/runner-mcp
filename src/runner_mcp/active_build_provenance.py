@@ -10,7 +10,9 @@ The old 0.1.88 one-time D-0037 admission remains outside this newer gate.
 
 from __future__ import annotations
 
+import ast
 import base64
+import contextlib
 import csv
 import dataclasses
 import hashlib
@@ -328,6 +330,71 @@ def _current_python_imports_are_installed(
         return False
 
 
+def _code_comparison_bytes(code: CodeType) -> bytes:
+    """Compare code structure, not incidental marshal reference sharing.
+
+    Marshal v2 retains the code fields and constant values but does not encode
+    object-reference sharing. The public loaded-code observation digest keeps
+    its existing format; only this source-versus-loaded comparator changes.
+    """
+    return marshal.dumps(_normalized_code(code), 2)
+
+
+def _matches_stdlib_contextmanager(
+    module: ModuleType, symbol: str, actual: CodeType, expected: CodeType, source: bytes,
+) -> bool:
+    """Only the exact source-declared contextlib wrapper and its actual closure."""
+    if (
+        actual.co_filename != contextlib.__file__
+        or actual.co_freevars != ("func",)
+        or vars(module).get("contextmanager") is not contextlib.contextmanager
+        or _code_comparison_bytes(actual)
+        != _code_comparison_bytes(contextlib.contextmanager(lambda: None).__code__)
+    ):
+        return False
+    owner_name, separator, member = symbol.partition(".")
+    owner = vars(module).get(owner_name) if separator else module
+    if separator and (type(owner) is not type or owner.__module__ != module.__name__):
+        return False
+    wrapper = vars(owner).get(member if separator else owner_name)
+    if (
+        type(wrapper) is not FunctionType
+        or wrapper.__code__ is not actual
+        or wrapper.__globals__ is not vars(contextlib)
+        or wrapper.__module__ != module.__name__
+        or wrapper.__qualname__ != symbol
+        or wrapper.__closure__ is None or len(wrapper.__closure__) != 1
+    ):
+        return False
+    wrapped = wrapper.__closure__[0].cell_contents
+    if (
+        type(wrapped) is not FunctionType
+        or vars(wrapper).get("__wrapped__") is not wrapped
+        or wrapped.__globals__ is not vars(module)
+        or wrapped.__module__ != module.__name__
+        or wrapped.__qualname__ != symbol
+        or _code_comparison_bytes(wrapped.__code__) != _code_comparison_bytes(expected)
+    ):
+        return False
+    body = ast.parse(source).body
+    if separator:
+        classes = [node for node in body if type(node) is ast.ClassDef and node.name == owner_name]
+        if len(classes) != 1:
+            return False
+        body = classes[0].body
+    definitions = [
+        node for node in body
+        if type(node) is ast.FunctionDef and node.name == (member if separator else owner_name)
+    ]
+    if len(definitions) != 1:
+        return False
+    decorators = definitions[0].decorator_list
+    return (
+        len(decorators) == 1 and type(decorators[0]) is ast.Name
+        and decorators[0].id == "contextmanager"
+    )
+
+
 def _loaded_code_matches_installed_sources(
     installed_package: Path, modules: Mapping[str, object],
 ) -> bool:
@@ -336,7 +403,8 @@ def _loaded_code_matches_installed_sources(
     Compare in-memory code objects with this interpreter's fresh compilation of
     source already checked against the wheel. Static module/class code only;
     arbitrary generated/decorated code fails closed except standard dataclass
-    methods with stdlib-generated <string> code. Even a PASS does not prove
+    methods and an exact source-declared stdlib contextmanager with verified
+    closure. Even a PASS does not prove
     import-time mutable globals or an independent authenticated owner.
     """
     try:
@@ -416,8 +484,9 @@ def _loaded_code_matches_installed_sources(
                     ):
                         return False
                     continue
-                if marshal.dumps(_normalized_code(actual)) != marshal.dumps(
-                    _normalized_code(on_source)
+                if (
+                    _code_comparison_bytes(actual) != _code_comparison_bytes(on_source)
+                    and not _matches_stdlib_contextmanager(module, symbol, actual, on_source, source)
                 ):
                     return False
             # property getters and setters are function objects held by a
@@ -434,9 +503,10 @@ def _loaded_code_matches_installed_sources(
                         if type(function) is not FunctionType:
                             return False
                         matching = expected.get(function.__code__.co_qualname)
-                        if matching is None or marshal.dumps(_normalized_code(
-                            function.__code__
-                        )) != marshal.dumps(_normalized_code(matching)):
+                        if (
+                            matching is None
+                            or _code_comparison_bytes(function.__code__) != _code_comparison_bytes(matching)
+                        ):
                             return False
         return True
     except (

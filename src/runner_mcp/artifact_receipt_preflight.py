@@ -56,7 +56,8 @@ def _raise_walk_error(exc: OSError) -> None:
 
 
 def offline_artifact_receipt_preflight(
-    receipt: Path, wheel: Path, installed_package: Path
+    receipt: Path, wheel: Path, installed_package: Path, *,
+    expected_receipt: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Verify bounded local bytes; never represent the result as active identity.
 
@@ -91,6 +92,9 @@ def offline_artifact_receipt_preflight(
         if not isinstance(raw, dict) or set(raw) != {
             "schema_version", "source_revision", "wheel_sha256", "modules"
         } or raw["schema_version"] != _SCHEMA:
+            return unavailable
+        # Compare the validated receipt itself, not an independent later read.
+        if expected_receipt is not None and raw != expected_receipt:
             return unavailable
         revision, expected_wheel, modules = (
             raw["source_revision"], raw["wheel_sha256"], raw["modules"]

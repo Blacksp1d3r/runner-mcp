@@ -113,10 +113,29 @@ def _socket_closed(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) != 0
 
 
+def _qualified_versions(expected: str, baseline: str, candidate: str) -> None:
+    """Only the exact pair previously selected by the disposable shell proof."""
+    values = []
+    for value in (baseline, candidate):
+        if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value) is None:
+            raise RuntimeError("invalid CI version")
+        values.append(tuple(map(int, value.split("."))))
+    old, new = values
+    if (
+        expected not in (baseline, candidate)
+        or new < (0, 1, 203)
+        or (old != (0, 1, 88) and (
+            old < (0, 1, 202) or new != (old[0], old[1], old[2] + 1)
+        ))
+    ):
+        raise RuntimeError("invalid exact CI baseline/candidate pair")
+
+
 def main() -> None:
-    if len(sys.argv) != 3 or sys.argv[1] not in ("0.1.88", "0.1.201", "0.1.202"):
-        raise RuntimeError("alleen de drie vaste pakketversies zijn toegelaten")
+    if len(sys.argv) != 5:
+        raise RuntimeError("exact CI baseline and candidate required")
     expected = sys.argv[1]
+    _qualified_versions(expected, sys.argv[3], sys.argv[4])
     work = _private_ci_root(sys.argv[2])
     if not (work / "runtime" / "bin" / "python").is_file():
         raise RuntimeError("gekwalificeerde Python-venv ontbreekt")

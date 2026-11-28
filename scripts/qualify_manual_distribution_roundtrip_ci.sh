@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Echte handmatige distributie-upgrade/rollback, uitsluitend in disposable CI.
 #
-# Herkomst: HEAD^1 (0.1.201) of vastgepinde historische broncommit
-# 0.1.88; HEAD is 0.1.202. Het gebouwde bronwheel is GEEN serving-A7-attest. Daarna gebruikt één
+# Herkomst: exacte PR-mergebase of vastgepinde historische broncommit 0.1.88;
+# HEAD is de exact volgende patch. Geen serving-A7-attest. Daarna gebruikt één
 # private Python 3.12-venv exact die wheels voor vier echte pip-transities.
 # Na ELKE transitie wordt de bestaande echte CLI als lokale HTTP-server
 # gestart en weer gestopt; de kernel-PID en geladen-versieheader tellen mee.
@@ -23,19 +23,22 @@ if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   exit 2
 fi
 
+if [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! git rev-parse --verify HEAD^2 >/dev/null; then
+  echo "STOP: exacte disposable PR-mergecheckout vereist" >&2
+  exit 2
+fi
+current_base="$(git rev-parse HEAD^1)"
 if [[ "$#" -gt 1 ]]; then
   echo "STOP: alleen de twee vooraf beoordeelde historische CI-baselines" >&2
   exit 2
 fi
 case "${1:-}" in
   "")
-    baseline="$(git rev-parse HEAD^1)"
-    expected_baseline="0.1.201"
+    baseline="$current_base"
     ;;
   --historical-088)
     # Vaste oorspronkelijke Git-bron, GEEN originele server-wheelbron.
     baseline="ce327e5db688fe6bae835a4c181824320f01f762"
-    expected_baseline="0.1.88"
     ;;
   *)
     echo "STOP: onbekende CI-bronbaseline" >&2
@@ -48,13 +51,29 @@ if ! git cat-file -e "${baseline}^{commit}" ||
   echo "STOP: vaste historische broncommit is niet beschikbaar" >&2
   exit 2
 fi
-baseline_version="$(git show "$baseline:pyproject.toml" | python3.12 -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["project"]["version"])')"
-candidate_version="$(python3.12 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-if [ "$baseline_version" != "$expected_baseline" ] ||
-   [ "$candidate_version" != 0.1.202 ]; then
-  echo "STOP: de historische baseline of kandidaat komt niet overeen" >&2
-  exit 2
-fi
+read_version() {
+  git show "$1:pyproject.toml" | python3.12 -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["project"]["version"])'
+}
+baseline_version="$(read_version "$baseline")"
+base_version="$(read_version "$current_base")"
+candidate_version="$(read_version "$candidate")"
+git show "$candidate:pyproject.toml" | cmp -s - pyproject.toml
+python3.12 - "$base_version" "$candidate_version" "$baseline_version" "${1:-}" <<'PY'
+import re
+import sys
+
+def version(value):
+    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
+        raise SystemExit("STOP: invalid exact CI release version")
+    return tuple(map(int, value.split(".")))
+
+base, candidate, baseline = map(version, sys.argv[1:4])
+if base < (0, 1, 202) or candidate != (base[0], base[1], base[2] + 1):
+    raise SystemExit("STOP: candidate is not the next patch of exact PR base")
+expected = (0, 1, 88) if sys.argv[4] == "--historical-088" else base
+if baseline != expected:
+    raise SystemExit("STOP: exact normal or pinned historical baseline mismatch")
+PY
 
 run_temp="$(printenv RUNNER_TEMP || true)"
 if [ -z "$run_temp" ] || [ ! -d "$run_temp" ]; then
@@ -109,7 +128,7 @@ python3.12 -m pip wheel --disable-pip-version-check --no-deps \
   --wheel-dir "$work/wheels/candidate" "$work/source/candidate" >/dev/null
 
 wheel_baseline="$(find "$work/wheels/baseline" -maxdepth 1 -type f -name "aifordable_runner_mcp-${baseline_version}-*.whl" -print -quit)"
-wheel_candidate="$(find "$work/wheels/candidate" -maxdepth 1 -type f -name 'aifordable_runner_mcp-0.1.202-*.whl' -print -quit)"
+wheel_candidate="$(find "$work/wheels/candidate" -maxdepth 1 -type f -name "aifordable_runner_mcp-${candidate_version}-*.whl" -print -quit)"
 if [[ ! -f "$wheel_baseline" || ! -f "$wheel_candidate" ]]; then
   echo "STOP: één van de exact vaste twee bronwheels ontbreekt" >&2
   exit 2
@@ -154,25 +173,25 @@ print("DISPOSABLE_MANUAL_DIST_VERSION=" + actual)
 PY
   "$python" -m pip check >/dev/null
   "$cli" --help >/dev/null
-  "$python" scripts/qualify_manual_serving_roundtrip_ci.py "$expected" "$work"
-  "$python" scripts/qualify_manual_systemd_service_ci.py "$expected" "$work" "$unit_target"
+  "$python" scripts/qualify_manual_serving_roundtrip_ci.py "$expected" "$work" "$baseline_version" "$candidate_version"
+  "$python" scripts/qualify_manual_systemd_service_ci.py "$expected" "$work" "$unit_target" "$baseline_version" "$candidate_version"
 }
 
 verify "$baseline_version"
 "$python" -m pip install --disable-pip-version-check --no-index --no-deps \
   --force-reinstall "$wheel_candidate" >/dev/null
-verify 0.1.202
+verify "$candidate_version"
 "$python" -m pip install --disable-pip-version-check --no-index --no-deps \
   --force-reinstall "$wheel_baseline" >/dev/null
 verify "$baseline_version"
 "$python" -m pip install --disable-pip-version-check --no-index --no-deps \
   --force-reinstall "$wheel_candidate" >/dev/null
-verify 0.1.202
+verify "$candidate_version"
 
-if [[ "$baseline_version" == "0.1.201" ]]; then
-  echo "MCP_DISPOSABLE_PY312_MANUAL_201_202_ROLLBACK_REUPGRADE=PASS"
+if [[ "$baseline" == "$current_base" ]]; then
+  echo "MCP_DISPOSABLE_PY312_MANUAL_${baseline_version##*.}_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"
 else
-  echo "MCP_DISPOSABLE_PY312_HISTORICAL_SOURCE_088_202_ROLLBACK_REUPGRADE=PASS"
+  echo "MCP_DISPOSABLE_PY312_HISTORICAL_SOURCE_088_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"
   echo "MCP_DISPOSABLE_HISTORICAL_WHEEL_EQUALS_ORIGINAL_SERVER=NOT_ATTESTED"
 fi
 echo "MCP_DISPOSABLE_REAL_SERVING_RESTART_ROLLBACK=PASS"

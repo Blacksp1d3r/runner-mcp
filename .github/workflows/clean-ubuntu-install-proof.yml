@@ -69,12 +69,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Prove actual 0.1.201 to 0.1.202 distribution upgrade and rollback
+      - name: Prove exact PR-base to candidate distribution upgrade and rollback
         if: github.event_name == 'pull_request'
         shell: bash
         run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh
 
-      - name: Prove pinned 0.1.88 source to 0.1.202 service upgrade and rollback
+      - name: Prove pinned 0.1.88 source to candidate service upgrade and rollback
         if: github.event_name == 'pull_request'
         shell: bash
         run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh --historical-088

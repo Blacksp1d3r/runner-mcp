@@ -27,11 +27,16 @@ postcondition and matching durable result returns HOLD.
 Integration contract: existing trusted Fabric owner must supply
 FabricPhaseAuthority.execute_once, atomically reserving the exact phase and
 keeping effective exclusion through its synchronous callback and durable
-receipt. The reference #1400 store explicitly has mutation_permitted=false
+receipt. The callback receives a reservation-bound PhaseGuard which revalidates
+before every STOP, selector CAS, manager reload, START and final proof. Lost
+fence after possible effect => HOLD. Selector update must independently use
+the existing exact retained preimage; manager reload is within the same
+admitted resource closure. The reference #1400 store explicitly has mutation_permitted=false
 and cannot provide that authority. A separately qualified owner-local
 FixedHost adapter must use only the existing fixed role and sealed candidate/
 preimage recovery; no command, unit, user, path or selector input. It must
-independently read process generation, manager, cgroup, listener and jobs,
+independently read process generation, manager, effective and on-disk selector,
+NeedDaemonReload, cgroup, listener and jobs,
 and verify old-generation absence within the admitted role. For actual
 recovery after an ambiguous action F35 first reconciles the original
 operation; do not infer STOP from a failed command or expired lease. Database
@@ -42,3 +47,9 @@ physical authority. Synthetic unit tests exercise the full four-phase
 sequence and fail-closed cases, not native systemd or cross-host exclusion.
 F35 must independently review exact contract and integrate the actual
 existing owner reservation/receipt and local adapter before live execution.
+
+Integration note: F35 V8's existing fixed ctl/replace_exact/generation_gone
+and AF227 V19's existing fixed_api_action and durable_dropin
+publish_prepared/recover are the reuse points for the private owner adapter.
+They are not themselves a continuous Fabric fence. No live invocation or
+change to these retained review packages is part of this source PR.

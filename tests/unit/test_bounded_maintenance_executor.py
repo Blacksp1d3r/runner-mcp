@@ -64,13 +64,24 @@ class Host:
         if self.fail:
             raise OSError("synthetic transport loss")
 
-    def start_candidate(self):
-        self.calls.append("start")
-        self.state = active(CANDIDATE, NEW)
+    def select_candidate(self):
+        self.calls.append("select-candidate")
+        self.state = replace(stopped(CANDIDATE), need_daemon_reload=True)
 
-    def restore_original(self):
-        self.calls.append("restore")
-        self.state = active(ORIGINAL, RESTORED)
+    def select_original(self):
+        self.calls.append("select-original")
+        self.state = replace(stopped(ORIGINAL), need_daemon_reload=True)
+
+    def reload_manager(self):
+        self.calls.append("reload")
+        self.state = replace(self.state, need_daemon_reload=False)
+
+    def start(self):
+        self.calls.append("start")
+        if self.state.selector_digest == CANDIDATE.selector_digest:
+            self.state = active(CANDIDATE, NEW)
+        else:
+            self.state = active(ORIGINAL, RESTORED)
 
 
 class Authority:
@@ -81,14 +92,24 @@ class Authority:
         self.deny = False
         self.lost = False
         self.repeat = False
+        self.guard_checks = 0
+        self.revoke_at = None
+        self.current = None
+
+    def revalidate(self, request):
+        self.guard_checks += 1
+        if request != self.current or self.guard_checks == self.revoke_at:
+            raise RuntimeError("synthetic reservation no longer current")
 
     def execute_once(self, request, action):
         if self.deny or request.phase in self.used:
             return Outcome("BLOCKED", "synthetic-denial")
         self.used.add(request.phase)
-        result = action()
+        self.current = request
+        result = action(self)
         if self.repeat:
-            action()
+            action(self)
+        self.current = None
         if self.lost:
             raise OSError("synthetic receipt loss")
         return result
@@ -110,10 +131,13 @@ def test_complete_stop_start_stop_restore_and_cross_instance_replay():
         result = run(host, authority, phase, retired)
         assert result.state == "OBSERVED"
         assert result.after == expected
-    assert host.calls == ["stop", "start", "stop", "restore"]
+    assert host.calls == [
+        "stop", "select-candidate", "reload", "start", "stop",
+        "select-original", "reload", "start",
+    ]
     host.state = active(ORIGINAL, OLD)
     assert run(host, authority, Phase.STOP_ORIGINAL, OLD).state == "BLOCKED"
-    assert len(host.calls) == 4
+    assert len(host.calls) == 8
 
 
 @pytest.mark.parametrize("change", [
@@ -133,7 +157,7 @@ def test_wrong_binding_never_invokes_host(change):
     {"manager": "foreign"}, {"boot": "new-boot"}, {"pending_jobs": 1},
     {"listener": "unknown"}, {"artifact_digest": "0" * 64},
     {"cgroup_empty": True}, {"unit_loaded": False}, {"state": "activating"},
-    {"readiness": "unknown"},
+    {"readiness": "unknown"}, {"need_daemon_reload": True},
     {"generation": Generation("boot-one", 20, 101)},
 ])
 def test_unsafe_preimage_never_mutates(change):
@@ -200,10 +224,10 @@ def test_wrong_candidate_after_start_holds():
         host.calls.append("start")
         host.state = active(ORIGINAL, NEW)
 
-    host.start_candidate = wrong_start
+    host.start = wrong_start
     result = run(host, authority, Phase.START_CANDIDATE, OLD)
     assert result.state == "HOLD" and result.attempted
-    assert host.calls == ["start"]
+    assert host.calls == ["select-candidate", "reload", "start"]
 
 def test_equal_but_malformed_actual_readback_is_blocked():
     host, authority = Host(), Authority()
@@ -231,11 +255,11 @@ def test_held_candidate_is_not_normal_readiness():
         host.calls.append("start")
         host.state = replace(active(CANDIDATE, NEW), readiness="held")
 
-    host.start_candidate = held_start
+    host.start = held_start
     result = executor.execute(Request(binding, Phase.START_CANDIDATE, host.state, OLD))
     assert result.state == "OBSERVED"
     assert result.after.readiness == "held"
-    assert host.calls == ["start"]
+    assert host.calls == ["select-candidate", "reload", "start"]
 
 
 def test_held_plan_rejects_unexpected_normal_readiness():
@@ -245,3 +269,41 @@ def test_held_plan_rejects_unexpected_normal_readiness():
     executor = BoundedMaintenanceExecutor(binding=binding, host=host, authority=authority)
     result = executor.execute(Request(binding, Phase.START_CANDIDATE, host.state, OLD))
     assert result.state == "HOLD" and result.attempted
+
+@pytest.mark.parametrize("revoke_at,expected_calls,expected_state", [
+    (1, [], "BLOCKED"),
+    (2, [], "BLOCKED"),
+    (3, ["select-candidate"], "HOLD"),
+    (4, ["select-candidate", "reload"], "HOLD"),
+    (5, ["select-candidate", "reload", "start"], "HOLD"),
+])
+def test_fence_revocation_at_each_start_boundary(revoke_at, expected_calls, expected_state):
+    host, authority = Host(stopped(ORIGINAL)), Authority()
+    host.absent.add(OLD)
+    authority.revoke_at = revoke_at
+    result = run(host, authority, Phase.START_CANDIDATE, OLD)
+    assert result.state == expected_state
+    assert result.attempted is bool(expected_calls)
+    assert host.calls == expected_calls
+
+
+def test_selector_reload_readback_drift_prevents_start():
+    host, authority = Host(stopped(ORIGINAL)), Authority()
+    host.absent.add(OLD)
+
+    def wrong_reload():
+        host.calls.append("reload")
+        host.state = stopped(ORIGINAL)
+
+    host.reload_manager = wrong_reload
+    result = run(host, authority, Phase.START_CANDIDATE, OLD)
+    assert result.state == "HOLD"
+    assert host.calls == ["select-candidate", "reload"]
+
+
+def test_restore_old_selector_without_unnecessary_rewrite():
+    host, authority = Host(stopped(ORIGINAL)), Authority()
+    host.absent.add(OLD)
+    result = run(host, authority, Phase.RESTORE_ORIGINAL, OLD)
+    assert result.state == "OBSERVED"
+    assert host.calls == ["start"]

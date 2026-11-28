@@ -52,6 +52,7 @@ class Observation:
     unit_loaded: bool
     state: str
     readiness: str
+    need_daemon_reload: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,20 +100,28 @@ class FixedHost(Protocol):
     def observe(self) -> Observation: ...
     def generation_absent(self, generation: Generation) -> bool: ...
     def stop(self) -> None: ...
-    def start_candidate(self) -> None: ...
-    def restore_original(self) -> None: ...
+    def select_candidate(self) -> None: ...
+    def select_original(self) -> None: ...
+    def reload_manager(self) -> None: ...
+    def start(self) -> None: ...
+
+
+class PhaseGuard(Protocol):
+    def revalidate(self, request: Request) -> None:
+        """Raise unless the SAME durable reservation and effective hold remain current."""
+        ...
 
 
 class FabricPhaseAuthority(Protocol):
     def execute_once(
-        self, request: Request, action: Callable[[], Outcome]
+        self, request: Request, action: Callable[[PhaseGuard], Outcome]
     ) -> Outcome:
         """Atomically reserve this exact phase in existing durable owner custody.
 
         Resolve canonical target and exact plan, current owner/fence/revision,
         prior phase receipts, recovery preimage, effective exclusion and jobs.
         Invoke action synchronously at most once under that continuous gate;
-        persist result before returning. Never replay on crash, lost receipt or
+        supply a reservation-bound JIT guard and persist result before returning. Never replay on crash, lost receipt or
         expiry; retain reconciliation HOLD on possible effects. No release of
         the wider F35 operation is implied by a phase result.
         """
@@ -154,7 +163,7 @@ def _binding(value: object) -> bool:
         and type(value.fence) is int and 0 < value.fence < 2**63
         and _digest(value.plan_digest)
         and _release(value.original) and _release(value.candidate)
-        and value.original != value.candidate
+        and value.original.selector_digest != value.candidate.selector_digest
         and _generation(value.original_generation)
         and type(value.listener_required) is bool
         and value.candidate_readiness in ("ready", "held")
@@ -168,6 +177,7 @@ def _identity(binding: Binding, observed: object) -> bool:
         and observed.manager == binding.manager
         and observed.boot == binding.original_generation.boot
         and observed.unit_loaded is True
+        and observed.need_daemon_reload is False
         and type(observed.pending_jobs) is int and observed.pending_jobs == 0
     )
 
@@ -262,7 +272,7 @@ class BoundedMaintenanceExecutor:
         attempted = False
         receipt: Outcome | None = None
 
-        def action() -> Outcome:
+        def action(guard: PhaseGuard) -> Outcome:
             nonlocal invoked, repeated, attempted, receipt
             # Also reject a faulty in-process gate invoking its callback twice.
             # Cross-process reservation remains exclusively Fabric's job.
@@ -271,7 +281,19 @@ class BoundedMaintenanceExecutor:
                     repeated = True
                     return Outcome("HOLD", "callback-replay-refused", attempted)
                 invoked = True
+
+                def check_guard() -> None:
+                    if guard.revalidate(request) is not None:
+                        raise RuntimeError("invalid phase guard response")
+
+                def mutate(operation: Callable[[], None]) -> None:
+                    nonlocal attempted
+                    check_guard()
+                    attempted = True
+                    operation()
+
                 try:
+                    check_guard()
                     before = self._host.observe()
                     if before != request.expected_before or not _valid_request(
                         binding, Request(binding, request.phase, before, request.retired)
@@ -289,19 +311,39 @@ class BoundedMaintenanceExecutor:
                     ):
                         receipt = Outcome("BLOCKED", "retired-generation-unproved")
                         return receipt
-                    attempted = True
-                    if stop:
-                        self._host.stop()
-                    elif phase is Phase.START_CANDIDATE:
-                        self._host.start_candidate()
-                    else:
-                        self._host.restore_original()
-                    after = self._host.observe()
                     release = (
                         binding.original
                         if phase in (Phase.STOP_ORIGINAL, Phase.RESTORE_ORIGINAL)
                         else binding.candidate
                     )
+                    if stop:
+                        mutate(self._host.stop)
+                    else:
+                        # Selector publication/recovery is the existing owner CAS,
+                        # not a new updater. Reload and start remain separate,
+                        # guarded effects; no blind start after partial publication.
+                        if before.selector_digest != release.selector_digest:
+                            select = (
+                                self._host.select_candidate
+                                if phase is Phase.START_CANDIDATE
+                                else self._host.select_original
+                            )
+                            mutate(select)
+                            mutate(self._host.reload_manager)
+                        current = self._host.observe()
+                        if (
+                            not _stopped(binding, current, release)
+                            or self._host.generation_absent(request.retired) is not True
+                            or self._host.generation_absent(binding.original_generation) is not True
+                        ):
+                            receipt = Outcome(
+                                "HOLD" if attempted else "BLOCKED",
+                                "pre-start-proof-incomplete",
+                                attempted,
+                            )
+                            return receipt
+                        mutate(self._host.start)
+                    after = self._host.observe()
                     if stop:
                         valid = _stopped(binding, after, release)
                     else:
@@ -317,6 +359,7 @@ class BoundedMaintenanceExecutor:
                     ):
                         receipt = Outcome("HOLD", "post-action-proof-incomplete", True)
                     else:
+                        check_guard()
                         receipt = Outcome("OBSERVED", "phase-postcondition-proved", True, after)
                 except Exception:
                     receipt = Outcome(

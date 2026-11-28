@@ -127,6 +127,12 @@ class CIRunnerGitHubController:
         if any(label not in allowed for label in labels):
             raise CIRunnerGitHubError("GitHub runner labels exceed configured authority")
 
+        # Resolve the configured identity before any provider mutation. A
+        # repository-scoped numeric ID alone may refer to another runner.
+        prior = self.status(spec)
+        if prior is None or prior.runner_id != runner_id:
+            raise CIRunnerGitHubError("GitHub runner identity changed before label update")
+
         payload = self._request(
             "put",
             f"/repos/{spec.repository}/actions/runners/{runner_id}/labels",
@@ -153,6 +159,8 @@ class CIRunnerGitHubController:
         current = self.status(spec)
         if current is None or current.runner_id != runner_id:
             raise CIRunnerGitHubError("GitHub runner disappeared during label update")
+        if current.custom_labels != tuple(sorted(set(labels))):
+            raise CIRunnerGitHubError("GitHub runner label readback did not converge")
         return current
 
     def _request(

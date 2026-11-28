@@ -193,6 +193,7 @@ def test_label_withdrawal_supports_drain_without_process_kill(tmp_path: Path) ->
     session = FakeSession()
     session.responses.extend(
         [
+            {"total_count": 1, "runners": [runner_payload()]},
             {
                 "total_count": 2,
                 "labels": [
@@ -223,7 +224,8 @@ def test_label_withdrawal_supports_drain_without_process_kill(tmp_path: Path) ->
     )
 
     assert result.custom_labels == ()
-    assert session.calls[0] == (
+    assert [call[0] for call in session.calls] == ["get", "put", "get"]
+    assert session.calls[1] == (
         "put",
         "/repos/Blacksp1d3r/AIfordable/actions/runners/42/labels",
         {"labels": []},
@@ -236,3 +238,50 @@ def test_github_payload_errors_are_bounded(tmp_path: Path) -> None:
 
     with pytest.raises(CIRunnerGitHubError, match="invalid"):
         CIRunnerGitHubController(session).status(spec(tmp_path))
+
+
+@pytest.mark.parametrize("identity", ["missing", "different_id", "ambiguous"])
+def test_label_update_refuses_unbound_runner_before_put(
+    tmp_path: Path, identity: str
+) -> None:
+    session = FakeSession()
+    rows = []
+    if identity == "different_id":
+        rows = [{**runner_payload(), "id": 43}]
+    elif identity == "ambiguous":
+        rows = [runner_payload(), {**runner_payload(), "id": 43}]
+    session.responses.append({"total_count": len(rows), "runners": rows})
+
+    with pytest.raises(CIRunnerGitHubError):
+        CIRunnerGitHubController(session).set_custom_labels(
+            spec(tmp_path), runner_id=42, labels=()
+        )
+
+    assert [call[0] for call in session.calls] == ["get"]
+
+
+@pytest.mark.parametrize("readback", ["old_labels", "different_id", "missing"])
+def test_label_update_requires_independent_exact_readback(
+    tmp_path: Path, readback: str
+) -> None:
+    session = FakeSession()
+    rows = [runner_payload()]
+    if readback == "different_id":
+        rows = [{**runner_payload(), "id": 43}]
+    elif readback == "missing":
+        rows = []
+    session.responses.extend(
+        [
+            {"total_count": 1, "runners": [runner_payload()]},
+            {"labels": [{"name": "self-hosted", "type": "read-only"}]},
+            {"total_count": len(rows), "runners": rows},
+        ]
+    )
+
+    with pytest.raises(CIRunnerGitHubError, match="readback|disappeared"):
+        CIRunnerGitHubController(session).set_custom_labels(
+            spec(tmp_path), runner_id=42, labels=()
+        )
+
+    # No automatic retry or compensating provider write after ambiguity.
+    assert [call[0] for call in session.calls] == ["get", "put", "get"]

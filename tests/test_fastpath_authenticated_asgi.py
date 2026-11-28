@@ -10,6 +10,8 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import multiprocessing
+import os
 import socket
 import statistics
 import threading
@@ -149,7 +151,8 @@ def test_authenticated_mcp_asgi_latency_and_session_fail_closed(tmp_path: Path) 
 
 @contextmanager
 def _native_tcp_server(
-    tmp_path: Path, *, http_protocol: str | type = "auto", bind_mode: str = "prebound_tcp"
+    tmp_path: Path, *, http_protocol: str | type = "auto", bind_mode: str = "prebound_tcp",
+    inherited_listener: socket.socket | None = None,
 ) -> Iterator[tuple[str, Settings]]:
     """Use a correctly typed TCP socket or the normal Uvicorn bind path.
 
@@ -166,9 +169,16 @@ def _native_tcp_server(
         }
     )
     proto = 0 if bind_mode == "prebound_unspecified" else socket.IPPROTO_TCP
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, proto) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
+    assert inherited_listener is None or bind_mode == "prebound_tcp"
+    with (
+        inherited_listener if inherited_listener is not None
+        else socket.socket(socket.AF_INET, socket.SOCK_STREAM, proto)
+    ) as listener:
+        if inherited_listener is None:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+        assert listener.getsockname()[0] == "127.0.0.1"
+        assert listener.proto == proto
         port = listener.getsockname()[1]
         endpoint = f"http://127.0.0.1:{port}/mcp"
         settings = replace(
@@ -661,3 +671,165 @@ def test_native_stateless_http_opener_qualification(tmp_path: Path, monkeypatch,
         }
     with capsys.disabled():
         print("FASTER13_NATIVE_HTTP_OPENER=" + json.dumps(metrics, sort_keys=True))
+
+
+def _serve_native_restart_generation(tmp_path: Path, listener: socket.socket, ready, stop) -> None:
+    """Spawn target: a fresh real MCP app and session manager, not a mock server."""
+    try:
+        with _native_tcp_server(tmp_path, inherited_listener=listener) as (endpoint, _):
+            ready.send((os.getpid(), endpoint))
+            assert stop.wait(40), "parent did not stop disposable generation"
+    finally:
+        ready.close()
+
+
+@contextmanager
+def _spawn_native_restart_generation(
+    tmp_path: Path, listener: socket.socket
+) -> Iterator[tuple[int, str]]:
+    """The parent retains only the test-owned listening socket across generations."""
+    tmp_path.mkdir()
+    ctx = multiprocessing.get_context("spawn")
+    receive, send = ctx.Pipe(duplex=False)
+    stop = ctx.Event()
+    process = ctx.Process(
+        target=_serve_native_restart_generation,
+        args=(tmp_path, listener, send, stop),
+    )
+    process.start()
+    send.close()
+    forced_stop = False
+    try:
+        assert receive.poll(20), "disposable generation failed to become ready"
+        pid, endpoint = receive.recv()
+        assert process.is_alive() and pid == process.pid and pid != os.getpid()
+        assert endpoint == f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+        yield pid, endpoint
+    finally:
+        receive.close()
+        stop.set()
+        process.join(15)
+        if process.is_alive():
+            forced_stop = True
+            process.terminate()
+            process.join(5)
+        if process.is_alive():
+            process.kill()
+            process.join(5)
+        assert not process.is_alive(), "disposable generation failed to stop"
+        exitcode = process.exitcode
+        process.close()
+        assert not forced_stop and exitcode == 0
+
+
+def test_native_same_client_process_restart_requires_verified_reconnect(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Two real application processes; one client; no automatic stale-call replay.
+
+    Preserve the same test-owned TCP endpoint without a port race. The parent
+    owns the listener, never an MCP server. Only the separately spawned
+    generation accepts and handles requests. This models process replacement,
+    not a physical reboot or an installed-service rollout.
+    """
+    original_open = bridge_mcp_executor._open_local_mcp_request
+    observed: list[dict[str, object]] = []
+
+    def observe(request: Request, *, timeout: float):
+        assert isinstance(request.data, bytes)
+        payload = json.loads(request.data)
+        row = {
+            "method": payload["method"],
+            "name": payload.get("params", {}).get("name"),
+            "session": request.get_header("Mcp-session-id"),
+            "id": payload.get("id"),
+        }
+        observed.append(row)
+        try:
+            response = original_open(request, timeout=timeout)
+        except HTTPError as error:
+            row["status"] = error.code
+            row["instance"] = error.headers.get("X-Runner-MCP-Instance-ID")
+            raise
+        row["status"] = response.status
+        row["instance"] = response.headers.get("X-Runner-MCP-Instance-ID")
+        row["request_id"] = response.headers.get("X-Request-ID")
+        return response
+
+    monkeypatch.setattr(bridge_mcp_executor, "_open_local_mcp_request", observe)
+    old_dir, new_dir = tmp_path / "old", tmp_path / "new"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with _spawn_native_restart_generation(old_dir, listener) as (old_pid, endpoint):
+            config = LocalMCPConfig(
+                endpoint=endpoint, bearer_token="x" * 32, request_timeout_seconds=5
+            )
+            client = LocalMCPClient(config, allowed_tools=frozenset({"safety_status"}))
+            expected = client._call_tool("safety_status", {})
+            assert isinstance(expected, dict)
+            assert expected["retention_confirmed"] is True
+            old_session = client._session_id
+            assert old_session is not None
+            assert len(observed) == 3
+            old_instance = observed[-1]["instance"]
+            assert isinstance(old_instance, str) and old_instance
+            assert all(row["instance"] == old_instance for row in observed)
+
+        with _spawn_native_restart_generation(new_dir, listener) as (new_pid, new_endpoint):
+            assert new_pid != old_pid and new_endpoint == endpoint
+            # Genuine stale server-side session, no artificial client state edit.
+            with pytest.raises(
+                BridgeExecutionAdapterError,
+                match="MCP_SESSION_STALE_EFFECT_UNKNOWN_RECONNECT_REQUIRED",
+            ):
+                client._call_tool("safety_status", {})
+            assert len(observed) == 4, "failed request must not be automatically replayed"
+            stale = observed[-1]
+            assert stale["method"] == "tools/call" and stale["name"] == "safety_status"
+            assert stale["session"] == old_session and stale["status"] == 404
+            new_instance = stale["instance"]
+            assert isinstance(new_instance, str) and new_instance != old_instance
+            assert client._session_id is None
+            assert client._requires_verified_reconnect is True
+            assert not client._initialized and client.peer_build_identity is None
+            assert client.peer_tool_names == ()
+
+            # Explicit next call uses the SAME client, with real tools/list and
+            # build_identity schema comparison before the intended tool call.
+            assert client._call_tool("safety_status", {}) == expected
+            assert client._initialized and not client._requires_verified_reconnect
+            assert client._session_id not in {None, old_session}
+            identity = client.peer_build_identity
+            assert identity is not None and identity["component_id"] == "runner-mcp"
+            assert isinstance(identity["interface_schema_digest"], str)
+            assert {"build_identity", "safety_status"}.issubset(client.peer_tool_names)
+            assert all(row["instance"] == new_instance for row in observed[3:])
+
+    assert [(row["method"], row["name"]) for row in observed] == [
+        ("initialize", None),
+        ("notifications/initialized", None),
+        ("tools/call", "safety_status"),
+        ("tools/call", "safety_status"),
+        ("initialize", None),
+        ("notifications/initialized", None),
+        ("tools/list", None),
+        ("tools/call", "build_identity"),
+        ("tools/call", "safety_status"),
+    ]
+    assert observed[4]["session"] is None
+    assert all(row["session"] == client._session_id for row in observed[5:])
+    request_ids = [row["id"] for row in observed if row["id"] is not None]
+    assert len(set(request_ids)) == len(request_ids)
+    for directory, successful_request in ((old_dir, observed[2]), (new_dir, observed[-1])):
+        audit = [
+            json.loads(line)
+            for line in (directory / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        calls = [row for row in audit if row["tool"] == "safety_status"]
+        assert len(calls) == 1 and calls[0]["result"] == "ok"
+        assert calls[0]["request_id"] == successful_request["request_id"]
+
+    with capsys.disabled():
+        print("FASTER13_NATIVE_RESTART=PASS generations=2 stale_requests=1 "
+              "verified_reconnects=1 successful_audits=2 automatic_replays=0")

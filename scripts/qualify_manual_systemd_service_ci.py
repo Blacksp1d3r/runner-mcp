@@ -20,7 +20,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from qualify_manual_serving_roundtrip_ci import _private_ci_root, _start_ticks, _supported_ci_version
+from qualify_manual_serving_roundtrip_ci import (
+    _private_ci_root,
+    _start_ticks,
+    _supported_ci_version,
+)
 
 UNIT = "runner-mcp-669-disposable-manual.service"
 MARKER = "Description=Runner-MCP 669 disposable manual upgrade proof"

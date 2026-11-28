@@ -29,8 +29,23 @@ class _NoLocalMCPRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _private_loopback_opener() -> urllib.request.OpenerDirector:
-    """Ignore ambient HTTP(S) proxies and prohibit all local MCP redirects."""
+def _private_loopback_opener(*, http_only: bool = False) -> urllib.request.OpenerDirector:
+    """Ignore ambient proxies and prohibit redirects; retain fresh TLS context for HTTPS."""
+    if http_only:
+        # build_opener constructs an HTTPSHandler (and SSL context) even for
+        # plain HTTP. Build only the handlers needed by the fixed HTTP route.
+        # Keep a fresh opener per call; no shared state or connection reuse.
+        opener = urllib.request.OpenerDirector()
+        for handler in (
+            urllib.request.ProxyHandler({}),
+            urllib.request.UnknownHandler(),
+            urllib.request.HTTPHandler(),
+            urllib.request.HTTPDefaultErrorHandler(),
+            _NoLocalMCPRedirects(),
+            urllib.request.HTTPErrorProcessor(),
+        ):
+            opener.add_handler(handler)
+        return opener
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoLocalMCPRedirects(),
@@ -41,7 +56,9 @@ def _open_local_mcp_request(
     request: urllib.request.Request, *, timeout: float
 ):
     """One fixed, mockable transport seam for the bearer-bound local MCP."""
-    return _private_loopback_opener().open(request, timeout=timeout)
+    return _private_loopback_opener(http_only=request.type == "http").open(
+        request, timeout=timeout
+    )
 
 
 MAX_MCP_RESPONSE_BYTES = 1_048_576

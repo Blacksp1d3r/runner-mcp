@@ -94,3 +94,13 @@ OBSERVED receipt) stays HOLD with possible prior effects and no new
 observation. A late callback cannot execute after return. This is a
 conservative result classification, not a new reservation, retry, receipt
 store or authority; the owner must reconcile its existing durable phase.
+
+
+## Conflicting durable receipt after local no-effect callback
+
+A callback blocked before its first host access does not establish the
+durable authority's historical phase result. Preserve HOLD/possible effects
+when the returned receipt is missing, contradictory or repeated, even if
+the local callback attempted nothing. An exact matching BLOCKED receipt
+retains the no-effect classification. This does not create another
+reservation or permit retry/recovery without the existing owner.

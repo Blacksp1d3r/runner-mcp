@@ -455,3 +455,46 @@ def test_no_callback_does_not_erase_prior_phase_uncertainty(
     # A faulty delayed invocation must not act after the executor returned.
     assert callbacks[0](None).state == "HOLD"
     assert not reads
+
+
+@pytest.mark.parametrize("phase,before,retired", [
+    (Phase.STOP_ORIGINAL, active(ORIGINAL, OLD), OLD),
+    (Phase.START_CANDIDATE, stopped(ORIGINAL), OLD),
+    (Phase.STOP_CANDIDATE, active(CANDIDATE, NEW), NEW),
+    (Phase.RESTORE_ORIGINAL, stopped(CANDIDATE), NEW),
+])
+@pytest.mark.parametrize("returned,expected", [
+    ("exact", "BLOCKED"),
+    (Outcome("HOLD", "prior-phase-unknown", True), "HOLD"),
+    (Outcome("OBSERVED", "prior-effect", True), "HOLD"),
+    (OSError("lost durable receipt"), "HOLD"),
+])
+def test_conflicting_durable_receipt_after_blocked_callback(
+    phase, before, retired, returned, expected,
+):
+    """Local no-effect is not proof of the durable phase's past effects."""
+    reads = []
+
+    class NoHost:
+        def __getattr__(self, name):
+            reads.append(name)
+            raise AssertionError("unexpected host access")
+
+    class ConflictingReceipt:
+        def revalidate(self, request):
+            raise RuntimeError("synthetic lost phase reservation")
+
+        def execute_once(self, request, action):
+            local = action(self)
+            assert local.state == "BLOCKED" and local.attempted is False
+            if returned == "exact":
+                return local
+            if isinstance(returned, Exception):
+                raise returned
+            return returned
+
+    result = run(NoHost(), ConflictingReceipt(), phase, retired, before)
+    assert not reads
+    assert result.state == expected
+    assert result.attempted is (expected == "HOLD")
+    assert result.after is None

@@ -442,11 +442,9 @@ class BoundedMaintenanceExecutor:
             if repeated or (
                 invoked and (type(returned) is not Outcome or receipt is None or returned != receipt)
             ):
-                return Outcome(
-                    "HOLD" if attempted else "BLOCKED",
-                    "durable-phase-receipt-unproved",
-                    attempted,
-                )
+                # A local no-effect callback is not a durable authority receipt.
+                # A contradictory, missing or repeated result requires reconciliation.
+                return Outcome("HOLD", "durable-phase-receipt-unproved", True)
             if not invoked:
                 # A prior reservation may already have produced effects. A
                 # missing callback is not proof that the phase is safe to retry.

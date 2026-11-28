@@ -575,3 +575,89 @@ def test_native_tcp_delayed_ack_diagnostic(
             )
     with capsys.disabled():
         print("FASTER13_NATIVE_ACK_DIAGNOSTIC=" + json.dumps(metrics, sort_keys=True))
+
+
+def test_native_stateless_http_opener_qualification(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Compare the unchanged full opener to the actual optimized HTTP route.
+
+    Same app, normal Uvicorn bind, fresh TCP per request, no shared opener.
+    The actual native client, bearer checks, response validation and durable
+    audit remain unchanged. Timing is descriptive, not a CI threshold.
+    """
+    accepted: list[int] = []
+
+    class ObservedH11Protocol(H11Protocol):
+        def connection_made(self, transport) -> None:
+            super().connection_made(transport)
+            sock = transport.get_extra_info("socket")
+            assert sock is not None
+            accepted.append(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+    labels = ("full_opener", "http_only")
+    samples: dict[str, list[int]] = {label: [] for label in labels}
+    cpu_samples: dict[str, list[int]] = {label: [] for label in labels}
+    repetitions = 20
+    warmup = 3
+    with _native_tcp_server(
+        tmp_path, http_protocol=ObservedH11Protocol, bind_mode="uvicorn_bind"
+    ) as (endpoint, settings):
+        config = LocalMCPConfig(
+            endpoint=endpoint, bearer_token="x" * 32, request_timeout_seconds=5
+        )
+        allowed = frozenset({"safety_status"})
+        clients = {label: LocalMCPClient(config, allowed_tools=allowed) for label in labels}
+
+        def full_opener(request: Request, *, timeout: float):
+            return bridge_mcp_executor._private_loopback_opener().open(request, timeout=timeout)
+
+        def call(label: str, *, measured: bool = False) -> object:
+            with monkeypatch.context() as patch:
+                if label == "full_opener":
+                    patch.setattr(bridge_mcp_executor, "_open_local_mcp_request", full_opener)
+                cpu_start = time.process_time_ns()
+                start = time.perf_counter_ns()
+                result = clients[label]._call_tool("safety_status", {})
+                elapsed = time.perf_counter_ns() - start
+                cpu_ns = time.process_time_ns() - cpu_start
+            if measured:
+                samples[label].append(elapsed)
+                cpu_samples[label].append(cpu_ns)
+            return result
+
+        for _ in range(warmup):
+            expected = call("full_opener")
+            assert isinstance(expected, dict)
+            assert expected["retention_confirmed"] is True
+            assert call("http_only") == expected
+        for index in range(repetitions):
+            order = labels if index % 2 == 0 else tuple(reversed(labels))
+            for label in order:
+                assert call(label, measured=True) == expected
+
+    audit = [
+        json.loads(line)
+        for line in settings.audit_log.read_text(encoding="utf-8").splitlines()
+    ]
+    successful = [row for row in audit if row["tool"] == "safety_status"]
+    assert len(successful) == 2 * (warmup + repetitions)
+    assert all(row["result"] == "ok" for row in successful)
+    assert len({row["request_id"] for row in successful}) == len(successful)
+    # Two handshake requests per client, plus one new connection per read.
+    assert len(accepted) == len(successful) + 4
+    assert all(value == 1 for value in accepted)
+    size = len(json.dumps(expected, separators=(",", ":")).encode("utf-8"))
+    metrics = {
+        "scope": "native_stateless_http_opener_disposable_not_production",
+        "pairs": repetitions,
+        "audit_count": len(successful),
+        "accepted_tcp_connections": len(accepted),
+        "modes": {},
+    }
+    for label, durations in samples.items():
+        assert len(durations) == repetitions and min(durations) > 0
+        metrics["modes"][label] = {
+            **summarize(durations, sum(durations), bytes_per_call=size),
+            "same_process_cpu_ns_per_call": statistics.mean(cpu_samples[label]),
+        }
+    with capsys.disabled():
+        print("FASTER13_NATIVE_HTTP_OPENER=" + json.dumps(metrics, sort_keys=True))

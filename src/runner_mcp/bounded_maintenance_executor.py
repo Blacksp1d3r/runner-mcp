@@ -361,7 +361,9 @@ class BoundedMaintenanceExecutor:
                     else:
                         check_guard()
                         receipt = Outcome("OBSERVED", "phase-postcondition-proved", True, after)
-                except Exception:
+                # An adapter may fail after an effect, with any exception type.
+                # Preserve HOLD rather than letting an unknown failure invite retry.
+                except Exception:  # noqa: BLE001
                     receipt = Outcome(
                         "HOLD" if attempted else "BLOCKED",
                         "phase-observation-unavailable",
@@ -371,7 +373,8 @@ class BoundedMaintenanceExecutor:
 
         try:
             returned = self._authority.execute_once(request, action)
-        except Exception:
+        # A failed authority return is not proof that its callback never ran.
+        except Exception:  # noqa: BLE001
             returned = None
         with lock:
             closed = True

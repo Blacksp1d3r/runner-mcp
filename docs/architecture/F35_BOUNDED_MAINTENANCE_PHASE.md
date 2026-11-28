@@ -58,3 +58,27 @@ Native test target: reuse the existing #866 disposable user-systemd CI job
 and its exact synthetic sleep unit. Exercise real stop/new process/start/stop/
 byte-exact restore/new process, with kernel generation and cgroup readback.
 The test-only gate remains synthetic; no original F35 authority is inferred.
+
+
+## Retained receipt custody (AF227 follow-up)
+
+AF227 exact-source review reproduced a pending-only recovery transaction
+while the original selector already matched. Selector equality alone is not
+custody proof. Every observation must now carry a typed CustodyProof from
+the existing role-native file/receipt inspection, bound to the immutable
+receipt digest in Binding; missing, malformed, foreign or uncertain proof
+fails closed. Original clean and prepared original are distinct. Candidate
+requires candidate-active custody. STOP preserves custody; RESTORE_ORIGINAL
+must invoke the existing retained-preimage recovery even if the selector
+already matches when custody is prepared. Verify clean original custody or
+candidate-active custody before and after START. No unconditional cleanup,
+no automatic reacquire, no alternate recovery or new receipt store.
+
+For AF227 the native existing inspect states ABSENT, PENDING_ONLY and
+ACTIVE_ONLY map to ORIGINAL, PREPARED and CANDIDATE only after validating
+the exact retained receipt and preimage. BOTH_OWNED/unknown must remain
+blocked for the existing explicit reconciliation. Native SQL role adapters
+must independently define and verify equivalent state from their existing
+retained recovery custody; do not manufacture a proof from a selector or
+a caller boolean. Existing synthetic adapters need the new typed proof;
+this is a private source contract, not a public MCP schema or live upgrade.

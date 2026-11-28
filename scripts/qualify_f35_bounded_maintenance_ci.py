@@ -14,6 +14,8 @@ from pathlib import Path
 from runner_mcp.bounded_maintenance_executor import (
     Binding,
     BoundedMaintenanceExecutor,
+    CustodyProof,
+    CustodyState,
     Generation,
     Observation,
     Outcome,
@@ -96,6 +98,7 @@ class DisposableHost:
         self.cgroup = None
         self.original = Release(sha(ORIGINAL), artifact(300))
         self.candidate = Release(sha(CANDIDATE), artifact(301))
+        self.receipt_digest = sha(ORIGINAL + CANDIDATE)
 
     def fixture_bytes(self):
         require(
@@ -178,6 +181,10 @@ class DisposableHost:
         return Observation(
             "disposable-fixture", self.manager, self.boot, release.selector_digest,
             process, identity, "absent", empty, pending, True, state, ready,
+            custody=CustodyProof(
+                CustodyState.ORIGINAL if raw == ORIGINAL else CustodyState.CANDIDATE,
+                self.receipt_digest,
+            ),
         )
 
     def generation_absent(self, old):
@@ -260,7 +267,7 @@ def main():
     binding = Binding(
         "disposable-operation", "disposable-owner", 1, "disposable-registry",
         sha(ORIGINAL + CANDIDATE), "disposable-fixture", host.manager,
-        host.original, host.candidate, old, False,
+        host.original, host.candidate, old, False, receipt_digest=host.receipt_digest,
     )
     authority = DisposableAuthority()
     executor = BoundedMaintenanceExecutor(binding=binding, host=host, authority=authority)

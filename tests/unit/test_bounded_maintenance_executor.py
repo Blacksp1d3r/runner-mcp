@@ -6,6 +6,8 @@ import pytest
 from runner_mcp.bounded_maintenance_executor import (
     Binding,
     BoundedMaintenanceExecutor,
+    CustodyProof,
+    CustodyState,
     Generation,
     Observation,
     Outcome,
@@ -22,13 +24,20 @@ CANDIDATE = Release("3" * 64, "4" * 64)
 BINDING = Binding(
     "operation", "owner", 7, "registry-1", "5" * 64,
     "synthetic-target", "synthetic-manager", ORIGINAL, CANDIDATE, OLD, True,
+    receipt_digest="6" * 64,
 )
+
+
+def custody(release):
+    state = CustodyState.ORIGINAL if release == ORIGINAL else CustodyState.CANDIDATE
+    return CustodyProof(state, BINDING.receipt_digest)
 
 
 def active(release, generation):
     return Observation(
         BINDING.target, BINDING.manager, OLD.boot, release.selector_digest,
         generation, release.artifact_digest, "owned", False, 0, True, "active", "ready",
+        custody=custody(release),
     )
 
 
@@ -36,6 +45,7 @@ def stopped(release):
     return Observation(
         BINDING.target, BINDING.manager, OLD.boot, release.selector_digest,
         None, None, "absent", True, 0, True, "inactive", "not-running",
+        custody=custody(release),
     )
 
 
@@ -58,9 +68,9 @@ class Host:
         if self.ineffective:
             return
         self.absent.add(self.state.generation)
-        self.state = stopped(
+        self.state = replace(stopped(
             ORIGINAL if self.state.selector_digest == ORIGINAL.selector_digest else CANDIDATE
-        )
+        ), custody=self.state.custody)
         if self.fail:
             raise OSError("synthetic transport loss")
 
@@ -143,6 +153,7 @@ def test_complete_stop_start_stop_restore_and_cross_instance_replay():
 @pytest.mark.parametrize("change", [
     {"fence": 8}, {"owner": "foreign"}, {"topology_revision": "stale"},
     {"plan_digest": "0" * 64}, {"target": "foreign"}, {"manager": "foreign"},
+    {"receipt_digest": "0" * 64},
 ])
 def test_wrong_binding_never_invokes_host(change):
     host, authority = Host(), Authority()
@@ -157,7 +168,9 @@ def test_wrong_binding_never_invokes_host(change):
     {"manager": "foreign"}, {"boot": "new-boot"}, {"pending_jobs": 1},
     {"listener": "unknown"}, {"artifact_digest": "0" * 64},
     {"cgroup_empty": True}, {"unit_loaded": False}, {"state": "activating"},
-    {"readiness": "unknown"}, {"need_daemon_reload": True},
+    {"readiness": "unknown"}, {"need_daemon_reload": True}, {"custody": None},
+    {"custody": CustodyProof(CustodyState.ORIGINAL, "0" * 64)},
+    {"custody": CustodyProof(CustodyState.CANDIDATE, "6" * 64)},
     {"generation": Generation("boot-one", 20, 101)},
 ])
 def test_unsafe_preimage_never_mutates(change):
@@ -307,3 +320,86 @@ def test_restore_old_selector_without_unnecessary_rewrite():
     result = run(host, authority, Phase.RESTORE_ORIGINAL, OLD)
     assert result.state == "OBSERVED"
     assert host.calls == ["start"]
+
+
+def prepared():
+    return CustodyProof(CustodyState.PREPARED, BINDING.receipt_digest)
+
+
+def test_restore_pending_even_when_original_selector_already_matches():
+    host, authority = Host(replace(stopped(ORIGINAL), custody=prepared())), Authority()
+    host.absent.add(OLD)
+    result = run(host, authority, Phase.RESTORE_ORIGINAL, OLD)
+    assert result.state == "OBSERVED"
+    assert host.calls == ["select-original", "reload", "start"]
+    assert result.after.custody == custody(ORIGINAL)
+
+
+def test_stop_original_preserves_prepared_receipt_and_custody():
+    host, authority = Host(replace(active(ORIGINAL, OLD), custody=prepared())), Authority()
+    result = run(host, authority, Phase.STOP_ORIGINAL, OLD)
+    assert result.state == "OBSERVED"
+    assert result.after.custody == prepared()
+
+
+def test_unreconciled_pending_after_restore_refuses_start():
+    host, authority = Host(replace(stopped(ORIGINAL), custody=prepared())), Authority()
+    host.absent.add(OLD)
+
+    def ineffective_restore():
+        host.calls.append("select-original")
+
+    host.select_original = ineffective_restore
+    result = run(host, authority, Phase.RESTORE_ORIGINAL, OLD)
+    assert result.state == "HOLD"
+    assert host.calls == ["select-original", "reload"]
+
+
+@pytest.mark.parametrize("phase", [Phase.START_CANDIDATE, Phase.RESTORE_ORIGINAL])
+def test_receipt_drift_during_reload_blocks_start(phase):
+    host, authority = Host(replace(stopped(ORIGINAL), custody=prepared())), Authority()
+    host.absent.add(OLD)
+
+    def drifted_reload():
+        host.calls.append("reload")
+        host.state = replace(
+            host.state, need_daemon_reload=False,
+            custody=CustodyProof(host.state.custody.state, "0" * 64),
+        )
+
+    host.reload_manager = drifted_reload
+    result = run(host, authority, phase, OLD)
+    assert result.state == "HOLD"
+    assert host.calls[-1] == "reload" and "start" not in host.calls
+
+
+def test_original_start_with_reappearing_pending_custody_holds():
+    host, authority = Host(stopped(ORIGINAL)), Authority()
+    host.absent.add(OLD)
+
+    def start_with_pending():
+        host.calls.append("start")
+        host.state = replace(active(ORIGINAL, RESTORED), custody=prepared())
+
+    host.start = start_with_pending
+    result = run(host, authority, Phase.RESTORE_ORIGINAL, OLD)
+    assert result.state == "HOLD"
+    assert host.calls == ["start"]
+
+
+def test_stop_custody_drift_holds():
+    host, authority = Host(replace(active(ORIGINAL, OLD), custody=prepared())), Authority()
+    stop = host.stop
+
+    def drifted_stop():
+        stop()
+        host.state = replace(host.state, custody=custody(ORIGINAL))
+
+    host.stop = drifted_stop
+    assert run(host, authority, Phase.STOP_ORIGINAL, OLD).state == "HOLD"
+    assert host.calls == ["stop"]
+
+
+def test_missing_retained_receipt_binding_rejected():
+    with pytest.raises(ValueError, match="invalid private maintenance binding"):
+        BoundedMaintenanceExecutor(binding=replace(BINDING, receipt_digest=None), host=Host())

@@ -69,12 +69,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Prove exact PR-base to candidate distribution upgrade and rollback
+      - name: Prove actual exact predecessor-to-candidate distribution upgrade and rollback
         if: github.event_name == 'pull_request'
         shell: bash
+        env:
+          EXPECTED_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh
 
-      - name: Prove pinned 0.1.88 source to candidate service upgrade and rollback
+      - name: Prove pinned 0.1.88 source to exact candidate service upgrade and rollback
         if: github.event_name == 'pull_request'
         shell: bash
+        env:
+          EXPECTED_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh --historical-088

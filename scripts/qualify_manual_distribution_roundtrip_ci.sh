@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Echte handmatige distributie-upgrade/rollback, uitsluitend in disposable CI.
 #
-# Herkomst: exacte PR-mergebase of vastgepinde historische broncommit 0.1.88;
-# HEAD is de exact volgende patch. Geen serving-A7-attest. Daarna gebruikt één
+# Herkomst: exact PR-merge HEAD en eerste ouder, of de vastgepinde historische
+# broncommit 0.1.88. Het gebouwde bronwheel is GEEN serving-A7-attest. Daarna gebruikt één
 # private Python 3.12-venv exact die wheels voor vier echte pip-transities.
 # Na ELKE transitie wordt de bestaande echte CLI als lokale HTTP-server
 # gestart en weer gestopt; de kernel-PID en geladen-versieheader tellen mee.
@@ -23,57 +23,64 @@ if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   exit 2
 fi
 
-if [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! git rev-parse --verify HEAD^2 >/dev/null; then
-  echo "STOP: exacte disposable PR-mergecheckout vereist" >&2
-  exit 2
-fi
-current_base="$(git rev-parse HEAD^1)"
 if [[ "$#" -gt 1 ]]; then
-  echo "STOP: alleen de twee vooraf beoordeelde historische CI-baselines" >&2
+  echo "STOP: alleen de twee vooraf beoordeelde CI-baselinevormen" >&2
   exit 2
 fi
+candidate="$(git rev-parse HEAD)"
+first_parent="$(git rev-parse HEAD^1)"
+second_parent="$(git rev-parse HEAD^2)"
+if [[ ! "${EXPECTED_PR_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
+   [[ ! "${EXPECTED_PR_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
+   [[ "$first_parent" != "$EXPECTED_PR_BASE_SHA" ]] ||
+   [[ "$second_parent" != "$EXPECTED_PR_HEAD_SHA" ]] ||
+   [[ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]]; then
+  echo "STOP: exacte twee PR-mergeouders niet bewezen" >&2
+  exit 2
+fi
+
+source_version() {
+  git show "$1:pyproject.toml" | python3.12 -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["project"]["version"])'
+}
+previous_version="$(source_version "$first_parent")"
+candidate_version="$(source_version "$candidate")"
+if [[ ! "$previous_version" =~ ^0\.1\.([1-9][0-9]{0,6})$ ]]; then
+  echo "STOP: ongeldige vaste predecessorversie" >&2
+  exit 2
+fi
+previous_patch="${BASH_REMATCH[1]}"
+if [[ "$previous_patch" -lt 201 ]] ||
+   [[ "$candidate_version" != "0.1.$((previous_patch+1))" ]] ||
+   ! git diff --quiet HEAD -- pyproject.toml; then
+  echo "STOP: kandidaat is niet de exacte volgende patchversie" >&2
+  exit 2
+fi
+
 case "${1:-}" in
   "")
-    baseline="$current_base"
+    baseline="$first_parent"
+    expected_baseline="$previous_version"
     ;;
   --historical-088)
     # Vaste oorspronkelijke Git-bron, GEEN originele server-wheelbron.
     baseline="ce327e5db688fe6bae835a4c181824320f01f762"
+    expected_baseline="0.1.88"
     ;;
   *)
     echo "STOP: onbekende CI-bronbaseline" >&2
     exit 2
     ;;
 esac
-candidate="$(git rev-parse HEAD)"
 if ! git cat-file -e "${baseline}^{commit}" ||
    ! git merge-base --is-ancestor "$baseline" "$candidate"; then
   echo "STOP: vaste historische broncommit is niet beschikbaar" >&2
   exit 2
 fi
-read_version() {
-  git show "$1:pyproject.toml" | python3.12 -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["project"]["version"])'
-}
-baseline_version="$(read_version "$baseline")"
-base_version="$(read_version "$current_base")"
-candidate_version="$(read_version "$candidate")"
-git show "$candidate:pyproject.toml" | cmp -s - pyproject.toml
-python3.12 - "$base_version" "$candidate_version" "$baseline_version" "${1:-}" <<'PY'
-import re
-import sys
-
-def version(value):
-    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
-        raise SystemExit("STOP: invalid exact CI release version")
-    return tuple(map(int, value.split(".")))
-
-base, candidate, baseline = map(version, sys.argv[1:4])
-if base < (0, 1, 202) or candidate != (base[0], base[1], base[2] + 1):
-    raise SystemExit("STOP: candidate is not the next patch of exact PR base")
-expected = (0, 1, 88) if sys.argv[4] == "--historical-088" else base
-if baseline != expected:
-    raise SystemExit("STOP: exact normal or pinned historical baseline mismatch")
-PY
+baseline_version="$(source_version "$baseline")"
+if [[ "$baseline_version" != "$expected_baseline" ]]; then
+  echo "STOP: de historische baseline komt niet overeen" >&2
+  exit 2
+fi
 
 run_temp="$(printenv RUNNER_TEMP || true)"
 if [ -z "$run_temp" ] || [ ! -d "$run_temp" ]; then
@@ -173,8 +180,8 @@ print("DISPOSABLE_MANUAL_DIST_VERSION=" + actual)
 PY
   "$python" -m pip check >/dev/null
   "$cli" --help >/dev/null
-  "$python" scripts/qualify_manual_serving_roundtrip_ci.py "$expected" "$work" "$baseline_version" "$candidate_version"
-  "$python" scripts/qualify_manual_systemd_service_ci.py "$expected" "$work" "$unit_target" "$baseline_version" "$candidate_version"
+  "$python" scripts/qualify_manual_serving_roundtrip_ci.py "$expected" "$work"
+  "$python" scripts/qualify_manual_systemd_service_ci.py "$expected" "$work" "$unit_target"
 }
 
 verify "$baseline_version"
@@ -188,8 +195,8 @@ verify "$baseline_version"
   --force-reinstall "$wheel_candidate" >/dev/null
 verify "$candidate_version"
 
-if [[ "$baseline" == "$current_base" ]]; then
-  echo "MCP_DISPOSABLE_PY312_MANUAL_${baseline_version##*.}_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"
+if [[ "$baseline_version" == "$previous_version" ]]; then
+  echo "MCP_DISPOSABLE_PY312_MANUAL_${previous_patch}_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"
 else
   echo "MCP_DISPOSABLE_PY312_HISTORICAL_SOURCE_088_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"
   echo "MCP_DISPOSABLE_HISTORICAL_WHEEL_EQUALS_ORIGINAL_SERVER=NOT_ATTESTED"

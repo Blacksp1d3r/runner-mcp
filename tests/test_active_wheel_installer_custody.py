@@ -486,6 +486,34 @@ with TestClient(app, base_url="https://mcp.example.invalid") as client:
         return json.loads(result["content"][0]["text"])
 
     identity = call("build_identity", 2)
+    if identity["source_revision"] != rev:
+        # Read-only diagnosis of the exact real installed package gates.
+        import runner_mcp.active_build_provenance as p
+        generation = p._process_generation()
+        modules = dict(sys.modules)
+        package_modules = {
+            n: m for n, m in modules.items()
+            if n == "runner_mcp" or n.startswith("runner_mcp.")
+        }
+        print(json.dumps({
+            "generation": generation is not None,
+            "receipt": p.offline_artifact_receipt_preflight(receipt, wheel, package)["state"],
+            "wheel_record": p._wheel_record_matches(wheel, sha),
+            "installed_record": p.offline_installed_record_preflight(wheel, package, sha)["state"],
+            "lineage": p._validated_self_update_lineage(lineage, wheel, receipt, rev, sha)
+                       == (job, None, None),
+            "ctime": bool(generation and p._installed_files_predate_process(package, generation[1])),
+            "imports": p._current_python_imports_are_installed(package, package_modules),
+            "invalid_module_code": [
+                name for name, module in package_modules.items()
+                if not p._loaded_code_matches_installed_sources(package, {name: module})
+            ],
+            "observation": p.observe_current_process_modules(
+                imported_version=runner_mcp.__version__,
+                installed_distribution_version=version("aifordable-runner-mcp"),
+            )["state"],
+            "callback_count": len(seen),
+        }), file=sys.stderr, flush=True)
     assert identity["source_revision"] == rev, (identity, len(seen))
     assert identity["artifact_digest"] == sha
     status = call("runtime_status", 3)

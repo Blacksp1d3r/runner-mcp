@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Echte handmatige distributie-upgrade/rollback, uitsluitend in disposable CI.
 #
-# Herkomst: HEAD^1 (0.1.174) of vastgepinde historische broncommit
-# 0.1.88; HEAD is 0.1.175. Het gebouwde bronwheel is GEEN serving-A7-attest. Daarna gebruikt één
+# Herkomst: HEAD^1 (0.1.201) of vastgepinde historische broncommit
+# 0.1.88; HEAD is 0.1.202. Het gebouwde bronwheel is GEEN serving-A7-attest. Daarna gebruikt één
 # private Python 3.12-venv exact die wheels voor vier echte pip-transities.
 # Na ELKE transitie wordt de bestaande echte CLI als lokale HTTP-server
 # gestart en weer gestopt; de kernel-PID en geladen-versieheader tellen mee.
@@ -30,7 +30,7 @@ fi
 case "${1:-}" in
   "")
     baseline="$(git rev-parse HEAD^1)"
-    expected_baseline="0.1.174"
+    expected_baseline="0.1.201"
     ;;
   --historical-088)
     # Vaste oorspronkelijke Git-bron, GEEN originele server-wheelbron.
@@ -51,7 +51,7 @@ fi
 baseline_version="$(git show "$baseline:pyproject.toml" | python3.12 -c 'import sys,tomllib;print(tomllib.loads(sys.stdin.read())["project"]["version"])')"
 candidate_version="$(python3.12 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
 if [ "$baseline_version" != "$expected_baseline" ] ||
-   [ "$candidate_version" != 0.1.175 ]; then
+   [ "$candidate_version" != 0.1.202 ]; then
   echo "STOP: de historische baseline of kandidaat komt niet overeen" >&2
   exit 2
 fi
@@ -99,23 +99,23 @@ if [[ -e "$unit_target" || -L "$unit_target" ]]; then
   exit 2
 fi
 unit_owned=true
-mkdir -p "$work/source/baseline" "$work/source/175" "$work/wheels/baseline" "$work/wheels/175"
+mkdir -p "$work/source/baseline" "$work/source/candidate" "$work/wheels/baseline" "$work/wheels/candidate"
 
 git archive "$baseline" | tar -xf - -C "$work/source/baseline"
-git archive "$candidate" | tar -xf - -C "$work/source/175"
+git archive "$candidate" | tar -xf - -C "$work/source/candidate"
 python3.12 -m pip wheel --disable-pip-version-check --no-deps \
   --wheel-dir "$work/wheels/baseline" "$work/source/baseline" >/dev/null
 python3.12 -m pip wheel --disable-pip-version-check --no-deps \
-  --wheel-dir "$work/wheels/175" "$work/source/175" >/dev/null
+  --wheel-dir "$work/wheels/candidate" "$work/source/candidate" >/dev/null
 
 wheel_baseline="$(find "$work/wheels/baseline" -maxdepth 1 -type f -name "aifordable_runner_mcp-${baseline_version}-*.whl" -print -quit)"
-wheel175="$(find "$work/wheels/175" -maxdepth 1 -type f -name 'aifordable_runner_mcp-0.1.175-*.whl' -print -quit)"
-if [[ ! -f "$wheel_baseline" || ! -f "$wheel175" ]]; then
+wheel_candidate="$(find "$work/wheels/candidate" -maxdepth 1 -type f -name 'aifordable_runner_mcp-0.1.202-*.whl' -print -quit)"
+if [[ ! -f "$wheel_baseline" || ! -f "$wheel_candidate" ]]; then
   echo "STOP: één van de exact vaste twee bronwheels ontbreekt" >&2
   exit 2
 fi
 if [[ "$(find "$work/wheels/baseline" -maxdepth 1 -type f | wc -l)" -ne 1 ]] ||
-   [[ "$(find "$work/wheels/175" -maxdepth 1 -type f | wc -l)" -ne 1 ]]; then
+   [[ "$(find "$work/wheels/candidate" -maxdepth 1 -type f | wc -l)" -ne 1 ]]; then
   echo "STOP: de wheels zijn niet exact één per broncommit" >&2
   exit 2
 fi
@@ -160,19 +160,19 @@ PY
 
 verify "$baseline_version"
 "$python" -m pip install --disable-pip-version-check --no-index --no-deps \
-  --force-reinstall "$wheel175" >/dev/null
-verify 0.1.175
+  --force-reinstall "$wheel_candidate" >/dev/null
+verify 0.1.202
 "$python" -m pip install --disable-pip-version-check --no-index --no-deps \
   --force-reinstall "$wheel_baseline" >/dev/null
 verify "$baseline_version"
 "$python" -m pip install --disable-pip-version-check --no-index --no-deps \
-  --force-reinstall "$wheel175" >/dev/null
-verify 0.1.175
+  --force-reinstall "$wheel_candidate" >/dev/null
+verify 0.1.202
 
-if [[ "$baseline_version" == "0.1.174" ]]; then
-  echo "MCP_DISPOSABLE_PY312_MANUAL_174_175_ROLLBACK_REUPGRADE=PASS"
+if [[ "$baseline_version" == "0.1.201" ]]; then
+  echo "MCP_DISPOSABLE_PY312_MANUAL_201_202_ROLLBACK_REUPGRADE=PASS"
 else
-  echo "MCP_DISPOSABLE_PY312_HISTORICAL_SOURCE_088_175_ROLLBACK_REUPGRADE=PASS"
+  echo "MCP_DISPOSABLE_PY312_HISTORICAL_SOURCE_088_202_ROLLBACK_REUPGRADE=PASS"
   echo "MCP_DISPOSABLE_HISTORICAL_WHEEL_EQUALS_ORIGINAL_SERVER=NOT_ATTESTED"
 fi
 echo "MCP_DISPOSABLE_REAL_SERVING_RESTART_ROLLBACK=PASS"

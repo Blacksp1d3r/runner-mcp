@@ -359,3 +359,25 @@ def test_existing_epoch_rejects_parent_to_child_fork_identity():
 def test_malformed_owner_receipt_cannot_qualify_after_rollback(prepared):
     prepared["receipt"].write_text('{"commit":"' + OLD + '"}')
     assert qualify_serving_build(**prepared) is None
+
+
+@pytest.mark.parametrize("installed_record_required", [False, True])
+def test_post_owner_receipt_revision_drift_fails_closed(prepared, installed_record_required):
+    original = prepared["independent_owner_verifier"]
+
+    def mutate(challenge):
+        assert original(challenge)
+        data = json.loads(prepared["receipt"].read_text())
+        data["source_revision"] = OLD
+        prepared["receipt"].write_text(json.dumps(data))
+        return True
+
+    prepared["independent_owner_verifier"] = mutate
+    assert qualify_serving_build(
+        **prepared, installed_record_required=installed_record_required,
+    ) is None
+
+
+def test_stable_receipt_with_installed_record_qualifies(prepared):
+    result = qualify_serving_build(**prepared, installed_record_required=True)
+    assert result is not None and result.source_revision == REV

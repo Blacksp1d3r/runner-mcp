@@ -168,7 +168,9 @@ from .fabric_worker_qualification_provisioning import (
 )
 from .file_access import FileAccessError, FileAccessService
 from .github_mailbox import GITHUB_TOKEN_ENV, GitHubApiSession
+from .host_tool_dispatch import HostAdmissionMCPServer, HostDispatchEvidence
 from .http_middleware import RateLimitMiddleware, RequestIdMiddleware, current_request_id
+from .incus_acl_cleanup_transport import revoke_fixed_incus_qualification_acl
 from .known_project_catalog import (
     KnownProjectRegistrationError,
     resolve_known_project_github_token,
@@ -482,28 +484,42 @@ def build_mcp(
     secret_values: Mapping[str, str] | None = None,
     self_update_restart_components: frozenset[str] | None = None,
     self_update_retain_activation_baseline: bool = False,
-    self_update_retain_installed_provenance: bool = False,
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
-    tunnel_expected: bool = False,
-    tunnel_readiness_provider: Callable[[], TunnelReadinessEvidence] | None = None,
+    self_update_retain_installed_provenance: bool = False,
     active_build_provenance_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
     serving_epoch: ServingInstanceEpoch | None = None,
+    tunnel_expected: bool = False,
+    tunnel_readiness_provider: Callable[[], TunnelReadinessEvidence] | None = None,
+    host_dispatch_evidence_provider: Callable[[], HostDispatchEvidence] | None = None,
 ) -> MCPServer:
     harden_mcp_argument_validation()
     serving_epoch = serving_epoch if serving_epoch is not None else ServingInstanceEpoch()
-    mcp = MCPServer(
-        "Runner MCP",
-        token_verifier=StaticBearerVerifier(settings.bearer_token, settings.resource_url),
-        auth=AuthSettings(
+    # Source-only private seam: never infer authority from a client, hostname,
+    # environment variable, policy object or historical update marker.
+    kwargs = {
+        "token_verifier": StaticBearerVerifier(
+            settings.bearer_token, settings.resource_url
+        ),
+        "auth": AuthSettings(
             issuer_url=AnyHttpUrl(settings.auth_issuer),
             resource_server_url=AnyHttpUrl(settings.resource_url),
             required_scopes=["runner:read"],
             validate_token_resource=True,
         ),
-    )
+    }
+    if host_dispatch_evidence_provider is None:
+        mcp = MCPServer("Runner MCP", **kwargs)
+    else:
+        mcp = HostAdmissionMCPServer(
+            "Runner MCP",
+            evidence_provider=host_dispatch_evidence_provider,
+            schema_digest_provider=runner_mcp_interface_schema_digest,
+            audit=audit,
+            **kwargs,
+        )
     files = FileAccessService(registry)
     safety = safety_guard or OperatorSafetyGuard(
         stop_file=settings.operator_stop_file,
@@ -1554,6 +1570,26 @@ def build_mcp(
                 "runner-fabric:disposable-target",
                 "authenticated-client",
                 "qualified",
+                utc_timestamp(),
+            )
+        )
+        return result
+
+    @mcp.tool()
+    def incus_qualification_acl_revoke() -> dict:
+        """Revoke only the installed fixed temporary Incus qualification ACL.
+
+        The root-owned helper and its separate systemd socket executor must be
+        independently authorized; no sudo or arbitrary root command.
+        """
+        result = revoke_fixed_incus_qualification_acl()
+        audit.append(
+            AuditEvent(
+                current_request_id(),
+                "incus_qualification_acl_revoke",
+                "incus:fixed-qualification-socket",
+                "authenticated-client",
+                str(result["state"]),
                 utc_timestamp(),
             )
         )
@@ -2677,6 +2713,20 @@ def build_mcp(
         _audit_fabric("fabric_operational_snapshot", "fabric:operational", "ok")
         return result
 
+    def fabric_get_facts(field: str = "runtime.version") -> dict:
+        """Read the shared Fabric F10 cache; never scan or select hosts."""
+        try:
+            result = _require_fabric_bridge().get_facts(field)
+        except FabricBridgeError:
+            _audit_fabric("fabric_get_facts", "fabric:fact", "unavailable")
+            return {
+                "state": "unknown",
+                "field": field,
+                "reason_code": "fabric_facts_unavailable",
+            }
+        _audit_fabric("fabric_get_facts", "fabric:fact", "observed")
+        return result
+
     def fabric_run_work_unit(
         work_unit_id: str,
         project_id: str,
@@ -2756,6 +2806,7 @@ def build_mcp(
         mcp.tool()(fabric_worker_qualification_readiness)
         mcp.tool()(fabric_worker_qualification_activate)
         mcp.tool()(fabric_operational_snapshot)
+        mcp.tool()(fabric_get_facts)
         mcp.tool()(fabric_run_work_unit)
         mcp.tool()(fabric_get_work_unit)
         mcp.tool()(fabric_cancel_work_unit)
@@ -4219,6 +4270,7 @@ def create_app(
     server_bind_port: int | None = None,
     tunnel_expected: bool = False,
     tunnel_readiness_provider: Callable[[], TunnelReadinessEvidence] | None = None,
+    host_dispatch_evidence_provider: Callable[[], HostDispatchEvidence] | None = None,
     active_build_owner: ActiveBuildOwnerInputs | None = None,
 ) -> Starlette:
     settings = settings or Settings.from_env()
@@ -4295,17 +4347,18 @@ def create_app(
         secret_values=secret_values,
         self_update_restart_components=self_update_restart_components,
         self_update_retain_activation_baseline=self_update_retain_activation_baseline,
-        self_update_retain_installed_provenance=(
-            type(active_build_owner) is ActiveBuildOwnerInputs
-        ),
         self_update_server_activation_scheduler=self_update_server_activation_scheduler,
         server_bind_host=server_bind_host,
         server_bind_port=server_bind_port,
         build_identity_provider=current_build_identity,
+        self_update_retain_installed_provenance=(
+            type(active_build_owner) is ActiveBuildOwnerInputs
+        ),
         active_build_provenance_provider=qualified_active_build,
         serving_epoch=serving_epoch,
         tunnel_expected=tunnel_expected,
         tunnel_readiness_provider=tunnel_readiness_provider,
+        host_dispatch_evidence_provider=host_dispatch_evidence_provider,
     )
     transport_security = transport_security_for(settings.resource_url)
 

@@ -484,8 +484,15 @@ def qualify_serving_build(
         receipt_state = offline_artifact_receipt_preflight(receipt, wheel, installed_package)
         if receipt_state.get("state") != "offline_bytes_match":
             return None
-        import json
-        saved = json.loads(receipt.read_text(encoding="utf-8"))
+        with receipt.open("rb") as handle:
+            raw_receipt = handle.read(64 * 1024 + 1)
+        if len(raw_receipt) > 64 * 1024:
+            return None
+        saved = json.loads(raw_receipt)
+        if not isinstance(saved, dict) or offline_artifact_receipt_preflight(
+            receipt, wheel, installed_package, expected_receipt=saved,
+        ).get("state") != "offline_bytes_match":
+            return None
         source_revision, wheel_sha = saved["source_revision"], saved["wheel_sha256"]
         if not _valid(source_revision, _REV) or not _valid(wheel_sha, _SHA):
             return None
@@ -538,7 +545,9 @@ def qualify_serving_build(
             return None
         # Fail closed if wheel/receipt or source generation drifted during the
         # external owner check; post-update in-place writes need a fresh boot.
-        if (offline_artifact_receipt_preflight(receipt, wheel, installed_package).get("state")
+        if (offline_artifact_receipt_preflight(
+                receipt, wheel, installed_package, expected_receipt=saved,
+            ).get("state")
                 != "offline_bytes_match"
                 or not _installed_files_predate_process(installed_package, process_started_ns)
                 or not _loaded_code_matches_installed_sources(installed_package, current)

@@ -181,8 +181,8 @@ def _new_generation(port: int, version: str, previous: dict | None) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) != 4 or sys.argv[1] not in ("0.1.88", "0.1.174", "0.1.175"):
-        raise RuntimeError("only two fixed CI versions are supported")
+    if len(sys.argv) != 4 or sys.argv[1] not in ("0.1.88", "0.1.201", "0.1.202"):
+        raise RuntimeError("only three fixed CI versions are supported")
     version = sys.argv[1]
     work = _private_ci_root(sys.argv[2])
     _admit()
@@ -217,11 +217,11 @@ def main() -> None:
         action = "restart"
 
     _attest_unit(unit_file)
-    if version in ("0.1.88", "0.1.174"):
-        # Beide historische baselines 0.1.88 en 0.1.174 missen de nieuwe user-busfix.
+    if version in ("0.1.88", "0.1.201"):
+        # Beide baseline-releases missen de in deze kandidaat toegevoegde user-busfix.
         # De bestaande systemd-user-manager mag in deze wegwerp-runner alleen
         # DEZE vaste testunit starten/herstarten; geen production fallback of
-        # wijziging van de historische 0.1.174-broncode is toegestaan.
+        # wijziging van de historische 0.1.201-broncode is toegestaan.
         legacy = subprocess.run(
             ["/usr/bin/systemctl", "--user", action, UNIT],
             env={"PATH": "/usr/bin:/bin",
@@ -233,7 +233,7 @@ def main() -> None:
             raise RuntimeError("fixed disposable legacy systemd action failed")
         print("MCP_DISPOSABLE_SYSTEMD_LEGACY_TEST_ONLY_CONTROL=PASS")
     else:
-        # Dit is de ECHTE, nieuwe 0.1.175-ServiceManager uit het geïnstalleerde
+        # Dit is de ECHTE, nieuwe 0.1.202-ServiceManager uit het geïnstalleerde
         # kandidaatwheel, met geregistreerde alias en operatorstop.
         manager = _manager(work, port)
         from runner_mcp.service_manager import ServiceManagerError, SystemdUserBackend
@@ -258,7 +258,7 @@ def main() -> None:
             raise RuntimeError("existing service manager did not execute registered action")
         print("MCP_DISPOSABLE_SYSTEMD_REGISTERED_MANAGER_ACTION=PASS")
     result = _new_generation(port, version, previous)
-    if version == "0.1.175":
+    if version == "0.1.202":
         safe = manager.status("ci", "server")
         if safe.get("active_state") != "active" or safe.get("health") != "healthy":
             raise RuntimeError("new service manager did not confirm real health")

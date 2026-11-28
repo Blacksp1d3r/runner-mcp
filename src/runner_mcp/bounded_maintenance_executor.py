@@ -38,6 +38,20 @@ class Release:
     artifact_digest: str
 
 
+class CustodyState(Enum):
+    ORIGINAL = "original-clean"
+    PREPARED = "original-prepared"
+    CANDIDATE = "candidate-active"
+
+
+@dataclass(frozen=True, slots=True)
+class CustodyProof:
+    """Read-only result of the existing role-specific retained receipt checks."""
+
+    state: CustodyState
+    receipt_digest: str
+
+
 @dataclass(frozen=True, slots=True)
 class Observation:
     target: str
@@ -53,6 +67,7 @@ class Observation:
     state: str
     readiness: str
     need_daemon_reload: bool = False
+    custody: CustodyProof | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +86,7 @@ class Binding:
     original_generation: Generation
     listener_required: bool
     candidate_readiness: str = "ready"
+    receipt_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +109,8 @@ class FixedHost(Protocol):
     """Existing owner-local adapter, prebound to one role and retained selectors.
 
     Observations must be independently generation/cgroup/listener/manager bound.
+    Custody must come from current native role receipt and file-state checks,
+    never inferred from selector equality. No receipt or phase means no start.
     No paths, units, users, argv, process IDs or release selectors are accepted
     by action methods. Restore is the existing service preimage, not DB restore.
     """
@@ -101,7 +119,9 @@ class FixedHost(Protocol):
     def generation_absent(self, generation: Generation) -> bool: ...
     def stop(self) -> None: ...
     def select_candidate(self) -> None: ...
-    def select_original(self) -> None: ...
+    def select_original(self) -> None:
+        """Recover the exact retained preimage, including pending-only custody."""
+        ...
     def reload_manager(self) -> None: ...
     def start(self) -> None: ...
 
@@ -167,7 +187,25 @@ def _binding(value: object) -> bool:
         and _generation(value.original_generation)
         and type(value.listener_required) is bool
         and value.candidate_readiness in ("ready", "held")
+        and _digest(value.receipt_digest)
     )
+
+
+def _custody(binding: Binding, observed: Observation, *states: CustodyState) -> bool:
+    proof = observed.custody
+    return (
+        type(proof) is CustodyProof
+        and type(proof.state) is CustodyState
+        and proof.state in states
+        and _digest(proof.receipt_digest)
+        and proof.receipt_digest == binding.receipt_digest
+    )
+
+
+def _release_custody(binding: Binding, observed: Observation, release: Release) -> bool:
+    if release == binding.original:
+        return _custody(binding, observed, CustodyState.ORIGINAL, CustodyState.PREPARED)
+    return _custody(binding, observed, CustodyState.CANDIDATE)
 
 
 def _identity(binding: Binding, observed: object) -> bool:
@@ -186,6 +224,7 @@ def _active(binding: Binding, observed: object, release: Release) -> bool:
     return (
         _identity(binding, observed)
         and observed.selector_digest == release.selector_digest
+        and _release_custody(binding, observed, release)
         and observed.artifact_digest == release.artifact_digest
         and _generation(observed.generation)
         and observed.generation.boot == observed.boot
@@ -202,6 +241,7 @@ def _stopped(binding: Binding, observed: object, release: Release) -> bool:
     return (
         _identity(binding, observed)
         and observed.selector_digest == release.selector_digest
+        and _release_custody(binding, observed, release)
         and observed.generation is None and observed.artifact_digest is None
         and observed.cgroup_empty is True and observed.listener == "absent"
         and observed.state == "inactive" and observed.readiness == "not-running"
@@ -322,7 +362,15 @@ class BoundedMaintenanceExecutor:
                         # Selector publication/recovery is the existing owner CAS,
                         # not a new updater. Reload and start remain separate,
                         # guarded effects; no blind start after partial publication.
-                        if before.selector_digest != release.selector_digest:
+                        # Equal selector bytes are not proof that retained
+                        # pending publication/recovery has been reconciled.
+                        if (
+                            before.selector_digest != release.selector_digest
+                            or (
+                                phase is Phase.RESTORE_ORIGINAL
+                                and _custody(binding, before, CustodyState.PREPARED)
+                            )
+                        ):
                             select = (
                                 self._host.select_candidate
                                 if phase is Phase.START_CANDIDATE
@@ -331,8 +379,13 @@ class BoundedMaintenanceExecutor:
                             mutate(select)
                             mutate(self._host.reload_manager)
                         current = self._host.observe()
+                        required_custody = (
+                            CustodyState.CANDIDATE if phase is Phase.START_CANDIDATE
+                            else CustodyState.ORIGINAL
+                        )
                         if (
                             not _stopped(binding, current, release)
+                            or not _custody(binding, current, required_custody)
                             or self._host.generation_absent(request.retired) is not True
                             or self._host.generation_absent(binding.original_generation) is not True
                         ):
@@ -345,10 +398,14 @@ class BoundedMaintenanceExecutor:
                         mutate(self._host.start)
                     after = self._host.observe()
                     if stop:
-                        valid = _stopped(binding, after, release)
+                        valid = (
+                            _stopped(binding, after, release)
+                            and after.custody == before.custody
+                        )
                     else:
                         valid = (
                             _active(binding, after, release)
+                            and _custody(binding, after, required_custody)
                             and after.generation != request.retired
                             and after.generation != binding.original_generation
                         )

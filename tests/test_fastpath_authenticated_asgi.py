@@ -14,11 +14,13 @@ import multiprocessing
 import os
 import socket
 import statistics
+import sys
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -33,7 +35,9 @@ from runner_mcp import bridge_mcp_executor
 from runner_mcp.bridge_mcp_executor import LocalMCPClient, LocalMCPConfig
 from runner_mcp.bridge_processor import BridgeExecutionAdapterError
 from runner_mcp.config import ProjectConfig, ProjectRegistry
+from runner_mcp.config import TestProfile as RunnerTestProfile
 from runner_mcp.fastpath_benchmark import summarize
+from runner_mcp.http_middleware import TraceContext, _trace_context, parse_traceparent
 from runner_mcp.server import Settings, create_app
 
 
@@ -153,6 +157,7 @@ def test_authenticated_mcp_asgi_latency_and_session_fail_closed(tmp_path: Path) 
 def _native_tcp_server(
     tmp_path: Path, *, http_protocol: str | type = "auto", bind_mode: str = "prebound_tcp",
     inherited_listener: socket.socket | None = None,
+    with_test_profile: bool = False,
 ) -> Iterator[tuple[str, Settings]]:
     """Use a correctly typed TCP socket or the normal Uvicorn bind path.
 
@@ -161,10 +166,21 @@ def _native_tcp_server(
     assert bind_mode in {"prebound_tcp", "prebound_unspecified", "uvicorn_bind"}
     project = tmp_path / "tcp-project"
     project.mkdir()
+    profiles = {}
+    if with_test_profile:
+        profiles["quick"] = RunnerTestProfile(
+            argv=[
+                sys.executable, "-c",
+                "import time; time.sleep(0.10); print('faster13-local-job')",
+            ],
+            timeout_seconds=5,
+            max_log_bytes=4096,
+        )
     registry = ProjectRegistry(
         projects={
             "demo": ProjectConfig(
-                display_name="Demo", repository="example/demo", root=project
+                display_name="Demo", repository="example/demo", root=project,
+                test_profiles=profiles,
             )
         }
     )
@@ -182,7 +198,10 @@ def _native_tcp_server(
         port = listener.getsockname()[1]
         endpoint = f"http://127.0.0.1:{port}/mcp"
         settings = replace(
-            _settings(tmp_path), resource_url=endpoint, rate_limit_per_minute=120
+            _settings(tmp_path), resource_url=endpoint, rate_limit_per_minute=120,
+            test_jobs_root=tmp_path / "jobs" if with_test_profile else None,
+            operator_stop_file=tmp_path / "operator.stop" if with_test_profile else None,
+            max_test_jobs=1 if with_test_profile else 2,
         )
         app = create_app(settings=settings, registry=registry, secret_values={})
         server = uvicorn.Server(
@@ -673,19 +692,23 @@ def test_native_stateless_http_opener_qualification(tmp_path: Path, monkeypatch,
         print("FASTER13_NATIVE_HTTP_OPENER=" + json.dumps(metrics, sort_keys=True))
 
 
-def _serve_native_restart_generation(tmp_path: Path, listener: socket.socket, ready, stop) -> None:
+def _serve_native_restart_generation(
+    tmp_path: Path, listener: socket.socket, ready, stop, with_test_profile: bool
+) -> None:
     """Spawn target: a fresh real MCP app and session manager, not a mock server."""
     try:
-        with _native_tcp_server(tmp_path, inherited_listener=listener) as (endpoint, _):
+        with _native_tcp_server(
+            tmp_path, inherited_listener=listener, with_test_profile=with_test_profile
+        ) as (endpoint, _):
             ready.send((os.getpid(), endpoint))
-            assert stop.wait(40), "parent did not stop disposable generation"
+            assert stop.wait(60 if with_test_profile else 40), "parent did not stop disposable generation"
     finally:
         ready.close()
 
 
 @contextmanager
 def _spawn_native_restart_generation(
-    tmp_path: Path, listener: socket.socket
+    tmp_path: Path, listener: socket.socket, *, with_test_profile: bool = False
 ) -> Iterator[tuple[int, str]]:
     """The parent retains only the test-owned listening socket across generations."""
     tmp_path.mkdir()
@@ -694,7 +717,7 @@ def _spawn_native_restart_generation(
     stop = ctx.Event()
     process = ctx.Process(
         target=_serve_native_restart_generation,
-        args=(tmp_path, listener, send, stop),
+        args=(tmp_path, listener, send, stop, with_test_profile),
     )
     process.start()
     send.close()
@@ -833,3 +856,190 @@ def test_native_same_client_process_restart_requires_verified_reconnect(
     with capsys.disabled():
         print("FASTER13_NATIVE_RESTART=PASS generations=2 stale_requests=1 "
               "verified_reconnects=1 successful_audits=2 automatic_replays=0")
+
+
+class _MeasuredResponse:
+    """Pass through the genuine HTTP response and count transfer-decoded body bytes."""
+
+    def __init__(self, response, observation: dict[str, object]) -> None:
+        self.response = response
+        self.headers = response.headers
+        self.observation = observation
+
+    def __enter__(self):
+        self.response.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self.response.__exit__(*args)
+
+    def read(self, size=-1):
+        body = self.response.read(size)
+        self.observation["response_body_bytes"] = len(body)
+        return body
+
+
+def test_native_local_job_wall_time(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Measure an actual predefined disposable test job, not a Fabric work unit.
+
+    Alternate full and optimized HTTP openers using the same app, fixed profile,
+    queue, audit, 500ms polling and verified output. Exclude handshake and final
+    log retrieval from submit-to-terminal latency. No timing threshold.
+    """
+    original_open = bridge_mcp_executor._open_local_mcp_request
+    labels = ("full_opener", "http_only")
+    pairs = 6
+    poll_interval = 0.5
+    measurements: dict[str, list[dict[str, object]]] = {label: [] for label in labels}
+    observed: list[dict[str, object]] = []
+    jobs: set[str] = set()
+    generation = tmp_path / "local-job"
+
+    def full_open(request: Request, *, timeout: float):
+        return bridge_mcp_executor._private_loopback_opener().open(request, timeout=timeout)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with _spawn_native_restart_generation(
+            generation, listener, with_test_profile=True
+        ) as (_, endpoint):
+            config = LocalMCPConfig(
+                endpoint=endpoint, bearer_token="x" * 32, request_timeout_seconds=5
+            )
+            allowed = frozenset({"run_tests", "job_status", "get_test_log", "queue_status"})
+            clients = {label: LocalMCPClient(config, allowed_tools=allowed) for label in labels}
+            for label, client in clients.items():
+                with monkeypatch.context() as patch:
+                    if label == "full_opener":
+                        patch.setattr(bridge_mcp_executor, "_open_local_mcp_request", full_open)
+                    client.initialize()
+
+            def run_job(label: str, sequence: int) -> None:
+                client = clients[label]
+                trace = TraceContext(f"{sequence + 1:032x}", "1" * 16, "01")
+                rows: list[dict[str, object]] = []
+
+                def observe(request: Request, *, timeout: float):
+                    assert isinstance(request.data, bytes)
+                    assert request.get_header("Traceparent") == trace.traceparent
+                    payload = json.loads(request.data)
+                    assert payload["method"] == "tools/call"
+                    opener = full_open if label == "full_opener" else original_open
+                    response = opener(request, timeout=timeout)
+                    assert response.status == 200
+                    returned = parse_traceparent(response.headers.get("traceparent"))
+                    assert returned is not None
+                    assert returned.trace_id == trace.trace_id
+                    assert returned.parent_id != trace.parent_id
+                    assert returned.trace_flags == trace.trace_flags
+                    row = {
+                        "tool": payload["params"]["name"],
+                        "request_body_bytes": len(request.data),
+                        "request_id": response.headers.get("X-Request-ID"),
+                    }
+                    rows.append(row)
+                    return _MeasuredResponse(response, row)
+
+                token = _trace_context.set(trace)
+                try:
+                    with monkeypatch.context() as patch:
+                        patch.setattr(bridge_mcp_executor, "_open_local_mcp_request", observe)
+                        started_ns = time.perf_counter_ns()
+                        initial = client._call_tool(
+                            "run_tests", {"project": "demo", "suite": "quick"}
+                        )
+                        submitted_ns = time.perf_counter_ns()
+                        assert initial["status"] in {"queued", "claimed", "running"}
+                        job_id = initial["job_id"]
+                        assert job_id not in jobs
+                        jobs.add(job_id)
+                        deadline = time.monotonic() + 10
+                        poll_calls = 0
+                        while True:
+                            result = client._call_tool("job_status", {"job_id": job_id})
+                            poll_calls += 1
+                            if result["status"] not in {"queued", "claimed", "running"}:
+                                break
+                            assert time.monotonic() < deadline, "local test job did not complete"
+                            time.sleep(poll_interval)
+                        terminal_ns = time.perf_counter_ns()
+                        seen_at = datetime.now(UTC)
+                        assert result["job_id"] == job_id
+                        assert result["project"] == "demo" and result["suite"] == "quick"
+                        assert result["status"] == "passed" and result["exit_code"] == 0
+                        assert result["log_truncated"] is False
+                        created = datetime.fromisoformat(result["created_at"])
+                        running = datetime.fromisoformat(result["started_at"])
+                        finished = datetime.fromisoformat(result["finished_at"])
+                        assert created <= running <= finished <= seen_at
+                        log = client._call_tool(
+                            "get_test_log", {"job_id": job_id, "offset": 0, "length": 10}
+                        )
+                        assert log["content"] == "faster13-local-job\n" and log["eof"] is True
+                    assert len(rows) == poll_calls + 2
+                    assert all(isinstance(row.get("request_id"), str) for row in rows)
+                    assert all(int(row["response_body_bytes"]) > 0 for row in rows)
+                    measurements[label].append({
+                        "total_ms": (terminal_ns - started_ns) / 1_000_000,
+                        "submit_ms": (submitted_ns - started_ns) / 1_000_000,
+                        "queue_ms": (running - created).total_seconds() * 1000,
+                        "execution_ms": (finished - running).total_seconds() * 1000,
+                        "terminal_to_observed_ms": (seen_at - finished).total_seconds() * 1000,
+                        "poll_calls": poll_calls,
+                        # Only run_tests/job_status bodies, not the excluded log read.
+                        "request_body_bytes": sum(int(row["request_body_bytes"]) for row in rows[:-1]),
+                        "response_body_bytes": sum(int(row["response_body_bytes"]) for row in rows[:-1]),
+                    })
+                    observed.extend(rows)
+                finally:
+                    _trace_context.reset(token)
+
+            for index in range(pairs):
+                order = labels if index % 2 == 0 else tuple(reversed(labels))
+                for step, label in enumerate(order):
+                    run_job(label, index * 2 + step)
+            queue = clients["http_only"]._call_tool("queue_status", {})
+            assert queue["queued_jobs"] == 0
+
+    assert len(jobs) == pairs * 2
+    audit = [
+        json.loads(line)
+        for line in (generation / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    relevant = [
+        row for row in audit if row["tool"] in {"run_tests", "job_status", "get_test_log"}
+    ]
+    assert len(relevant) == len(observed)
+    assert {row["request_id"] for row in relevant} == {row["request_id"] for row in observed}
+    assert len({row["request_id"] for row in relevant}) == len(relevant)
+    assert sum(row["tool"] == "run_tests" for row in relevant) == pairs * 2
+    assert all(
+        row["result"] == ("started" if row["tool"] == "run_tests" else "ok")
+        for row in relevant
+    )
+    # Durable final status readback independent of the client's tool response.
+    for job_id in jobs:
+        persisted = json.loads((generation / "jobs" / f"{job_id}.json").read_text())
+        assert persisted["job_id"] == job_id and persisted["status"] == "passed"
+        assert persisted["exit_code"] == 0
+
+    metrics = {
+        "scope": "disposable_local_test_job_not_fabric_or_model_work_unit",
+        "pairs": pairs,
+        "poll_interval_ms": 500,
+        "successful_jobs": len(jobs),
+        "audit_count": len(relevant),
+        "trace_correlation_count": len(observed),
+        "body_byte_scope": "HTTP bodies transfer-decoded, excluding headers/chunk framing",
+        "modes": {},
+    }
+    for label, samples in measurements.items():
+        assert len(samples) == pairs
+        metrics["modes"][label] = {
+            key + "_median": statistics.median([row[key] for row in samples])
+            for key in samples[0]
+        }
+        metrics["modes"][label]["total_ms_samples"] = [row["total_ms"] for row in samples]
+    with capsys.disabled():
+        print("FASTER13_NATIVE_LOCAL_JOB=" + json.dumps(metrics, sort_keys=True))

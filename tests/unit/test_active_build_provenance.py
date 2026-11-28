@@ -411,7 +411,7 @@ def test_owner_cannot_change_attested_observation(prepared, monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize(
-    "mutation", ["none", "wrapped-code", "wrapped-pointer", "closure", "undeclared"],
+    "mutation", ["none", "wrapped-code", "wrapped-pointer", "closure", "undeclared", "unwrapped", "missing"],
 )
 def test_exact_contextmanager_code_and_closure(tmp_path, mutation):
     from runner_mcp.active_build_provenance import _loaded_code_matches_installed_sources
@@ -444,6 +444,10 @@ def test_exact_contextmanager_code_and_closure(tmp_path, mutation):
         module.lock.__closure__[0].cell_contents = altered
     elif mutation == "undeclared":
         module.lock = module.contextmanager(module.lock)
+    elif mutation == "unwrapped":
+        module.lock = module.lock.__wrapped__
+    elif mutation == "missing":
+        del module.lock
     assert _loaded_code_matches_installed_sources(tmp_path, {name: module}) is (
         mutation == "none"
     )

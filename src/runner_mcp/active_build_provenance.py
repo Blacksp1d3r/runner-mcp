@@ -340,6 +340,29 @@ def _code_comparison_bytes(code: CodeType) -> bytes:
     return marshal.dumps(_normalized_code(code), 2)
 
 
+def _declared_contextmanager_symbols(source: bytes) -> set[str]:
+    """Recognize declarations even when the live wrapper/symbol is missing."""
+    if b"contextmanager" not in source:
+        return set()
+
+    def decorated(node: ast.AST) -> bool:
+        return type(node) is ast.FunctionDef and any(
+            type(item) is ast.Name and item.id == "contextmanager"
+            for item in node.decorator_list
+        )
+
+    result: set[str] = set()
+    for node in ast.parse(source).body:
+        if decorated(node):
+            result.add(node.name)
+        elif type(node) is ast.ClassDef:
+            result.update(
+                node.name + "." + member.name
+                for member in node.body if decorated(member)
+            )
+    return result
+
+
 def _matches_stdlib_contextmanager(
     module: ModuleType, symbol: str, actual: CodeType, expected: CodeType, source: bytes,
 ) -> bool:
@@ -438,6 +461,7 @@ def _loaded_code_matches_installed_sources(
 
             if not collect(compiled, expected=expected):
                 return False
+            declared_wrappers = _declared_contextmanager_symbols(source)
             seen: set[str] = set()
             for symbol, actual in _module_code_items(name, module):
                 if symbol in seen:
@@ -484,11 +508,13 @@ def _loaded_code_matches_installed_sources(
                     ):
                         return False
                     continue
-                if (
-                    _code_comparison_bytes(actual) != _code_comparison_bytes(on_source)
-                    and not _matches_stdlib_contextmanager(module, symbol, actual, on_source, source)
-                ):
+                if symbol in declared_wrappers:
+                    if not _matches_stdlib_contextmanager(module, symbol, actual, on_source, source):
+                        return False
+                elif _code_comparison_bytes(actual) != _code_comparison_bytes(on_source):
                     return False
+            if not declared_wrappers.issubset(seen):
+                return False
             # property getters and setters are function objects held by a
             # descriptor, not exposed by _module_code_items. Check them too.
             for clsname, cls in vars(module).items():
@@ -511,7 +537,7 @@ def _loaded_code_matches_installed_sources(
         return True
     except (
         OSError, TypeError, ValueError, AttributeError, RuntimeError,
-        OverflowError, RecursionError, KeyError,
+        OverflowError, RecursionError, KeyError, SyntaxError,
     ):
         return False
 

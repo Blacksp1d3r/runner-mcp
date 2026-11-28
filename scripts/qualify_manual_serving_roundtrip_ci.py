@@ -113,9 +113,16 @@ def _socket_closed(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) != 0
 
 
+def _supported_ci_version(value: str) -> bool:
+    # The outer CI shell binds the exact next patch and immutable Git parents.
+    # This is only a bounded version label, never a host or wheel selector.
+    match = re.fullmatch(r"0\.1\.([1-9][0-9]{0,6})", value)
+    return match is not None and (int(match[1]) == 88 or int(match[1]) >= 201)
+
+
 def main() -> None:
-    if len(sys.argv) != 3 or sys.argv[1] not in ("0.1.88", "0.1.201", "0.1.202"):
-        raise RuntimeError("alleen de drie vaste pakketversies zijn toegelaten")
+    if len(sys.argv) != 3 or not _supported_ci_version(sys.argv[1]):
+        raise RuntimeError("ongeldige pakketversie voor de vaste CI-proef")
     expected = sys.argv[1]
     work = _private_ci_root(sys.argv[2])
     if not (work / "runtime" / "bin" / "python").is_file():

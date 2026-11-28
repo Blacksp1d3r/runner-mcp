@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from qualify_manual_serving_roundtrip_ci import _private_ci_root, _start_ticks
+from qualify_manual_serving_roundtrip_ci import _private_ci_root, _start_ticks, _supported_ci_version
 
 UNIT = "runner-mcp-669-disposable-manual.service"
 MARKER = "Description=Runner-MCP 669 disposable manual upgrade proof"
@@ -181,8 +181,8 @@ def _new_generation(port: int, version: str, previous: dict | None) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) != 4 or sys.argv[1] not in ("0.1.88", "0.1.201", "0.1.202"):
-        raise RuntimeError("only three fixed CI versions are supported")
+    if len(sys.argv) != 4 or not _supported_ci_version(sys.argv[1]):
+        raise RuntimeError("invalid fixed CI package version")
     version = sys.argv[1]
     work = _private_ci_root(sys.argv[2])
     _admit()
@@ -217,7 +217,8 @@ def main() -> None:
         action = "restart"
 
     _attest_unit(unit_file)
-    if version in ("0.1.88", "0.1.201"):
+    legacy_version = version in ("0.1.88", "0.1.201")
+    if legacy_version:
         # Beide baseline-releases missen de in deze kandidaat toegevoegde user-busfix.
         # De bestaande systemd-user-manager mag in deze wegwerp-runner alleen
         # DEZE vaste testunit starten/herstarten; geen production fallback of
@@ -233,7 +234,7 @@ def main() -> None:
             raise RuntimeError("fixed disposable legacy systemd action failed")
         print("MCP_DISPOSABLE_SYSTEMD_LEGACY_TEST_ONLY_CONTROL=PASS")
     else:
-        # Dit is de ECHTE, nieuwe 0.1.202-ServiceManager uit het geïnstalleerde
+        # Dit is de ECHTE ServiceManager (0.1.202+) uit het geïnstalleerde
         # kandidaatwheel, met geregistreerde alias en operatorstop.
         manager = _manager(work, port)
         from runner_mcp.service_manager import ServiceManagerError, SystemdUserBackend
@@ -258,7 +259,7 @@ def main() -> None:
             raise RuntimeError("existing service manager did not execute registered action")
         print("MCP_DISPOSABLE_SYSTEMD_REGISTERED_MANAGER_ACTION=PASS")
     result = _new_generation(port, version, previous)
-    if version == "0.1.202":
+    if not legacy_version:
         safe = manager.status("ci", "server")
         if safe.get("active_state") != "active" or safe.get("health") != "healthy":
             raise RuntimeError("new service manager did not confirm real health")

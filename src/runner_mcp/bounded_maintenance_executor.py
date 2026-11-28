@@ -99,6 +99,8 @@ class Request:
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
+    """Attempted includes possible earlier effects requiring reconciliation."""
+
     state: str
     reason: str
     attempted: bool = False
@@ -142,8 +144,10 @@ class FabricPhaseAuthority(Protocol):
         prior phase receipts, recovery preimage, effective exclusion and jobs.
         Invoke action synchronously at most once under that continuous gate;
         supply a reservation-bound JIT guard and persist result before returning. Never replay on crash, lost receipt or
-        expiry; retain reconciliation HOLD on possible effects. No release of
-        the wider F35 operation is implied by a phase result.
+        expiry; retain reconciliation HOLD on possible effects. Without a
+        callback, only an explicit no-effect BLOCKED result is a denial; an
+        uncertain or prior result must never be treated as fresh phase proof.
+        No release of the wider F35 operation is implied by a phase result.
         """
         ...
 
@@ -444,7 +448,17 @@ class BoundedMaintenanceExecutor:
                     attempted,
                 )
             if not invoked:
-                return Outcome("BLOCKED", "fabric-phase-not-admitted")
+                # A prior reservation may already have produced effects. A
+                # missing callback is not proof that the phase is safe to retry.
+                if (
+                    type(returned) is Outcome
+                    and type(returned.state) is str
+                    and returned.state == "BLOCKED"
+                    and returned.attempted is False
+                    and returned.after is None
+                ):
+                    return Outcome("BLOCKED", "fabric-phase-not-admitted")
+                return Outcome("HOLD", "fabric-prior-phase-reconciliation-required", True)
             # A synchronous matching receipt is evidence only, not an ACK or
             # release of the wider operation. The caller must reconcile HOLD.
             assert receipt is not None

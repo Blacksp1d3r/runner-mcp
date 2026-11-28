@@ -50,6 +50,8 @@ class Observation:
     cgroup_empty: bool
     pending_jobs: int
     unit_loaded: bool
+    state: str
+    readiness: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +69,7 @@ class Binding:
     candidate: Release
     original_generation: Generation
     listener_required: bool
+    candidate_readiness: str = "ready"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,8 +131,8 @@ def _generation(value: object) -> bool:
     return (
         type(value) is Generation
         and _token(value.boot)
-        and type(value.pid) is int and value.pid > 1
-        and type(value.start_ticks) is int and value.start_ticks > 0
+        and type(value.pid) is int and 1 < value.pid < 2**31
+        and type(value.start_ticks) is int and 0 < value.start_ticks < 2**64
     )
 
 
@@ -148,12 +151,13 @@ def _binding(value: object) -> bool:
             value.operation, value.owner, value.topology_revision,
             value.target, value.manager,
         ))
-        and type(value.fence) is int and value.fence > 0
+        and type(value.fence) is int and 0 < value.fence < 2**63
         and _digest(value.plan_digest)
         and _release(value.original) and _release(value.candidate)
         and value.original != value.candidate
         and _generation(value.original_generation)
         and type(value.listener_required) is bool
+        and value.candidate_readiness in ("ready", "held")
     )
 
 
@@ -176,6 +180,10 @@ def _active(binding: Binding, observed: object, release: Release) -> bool:
         and _generation(observed.generation)
         and observed.generation.boot == observed.boot
         and observed.cgroup_empty is False
+        and observed.state == "active"
+        and observed.readiness == (
+            binding.candidate_readiness if release == binding.candidate else "ready"
+        )
         and observed.listener == ("owned" if binding.listener_required else "absent")
     )
 
@@ -186,6 +194,7 @@ def _stopped(binding: Binding, observed: object, release: Release) -> bool:
         and observed.selector_digest == release.selector_digest
         and observed.generation is None and observed.artifact_digest is None
         and observed.cgroup_empty is True and observed.listener == "absent"
+        and observed.state == "inactive" and observed.readiness == "not-running"
     )
 
 
@@ -264,14 +273,19 @@ class BoundedMaintenanceExecutor:
                 invoked = True
                 try:
                     before = self._host.observe()
-                    if before != request.expected_before or not _identity(binding, before):
+                    if before != request.expected_before or not _valid_request(
+                        binding, Request(binding, request.phase, before, request.retired)
+                    ):
                         receipt = Outcome("BLOCKED", "preimage-drift")
                         return receipt
                     phase = request.phase
                     stop = phase in (Phase.STOP_ORIGINAL, Phase.STOP_CANDIDATE)
-                    if not stop and (
-                        self._host.generation_absent(request.retired) is not True
-                        or self._host.generation_absent(binding.original_generation) is not True
+                    if (
+                        (not stop and self._host.generation_absent(request.retired) is not True)
+                        or (
+                            phase is not Phase.STOP_ORIGINAL
+                            and self._host.generation_absent(binding.original_generation) is not True
+                        )
                     ):
                         receipt = Outcome("BLOCKED", "retired-generation-unproved")
                         return receipt
@@ -318,7 +332,9 @@ class BoundedMaintenanceExecutor:
             returned = None
         with lock:
             closed = True
-            if repeated or (invoked and (receipt is None or returned != receipt)):
+            if repeated or (
+                invoked and (type(returned) is not Outcome or receipt is None or returned != receipt)
+            ):
                 return Outcome(
                     "HOLD" if attempted else "BLOCKED",
                     "durable-phase-receipt-unproved",

@@ -20,7 +20,8 @@ backup is introduced. No automatic retry, automatic restore, ACK or lease
 release follows the return. STOP requires old generation and exact selector
 and artifact; START/RESTORE require stopped cgroup, absent listener, no
 pending systemd jobs, retired generation absence and exact post-start
-revision/selector/new generation. Any possible side effect without complete
+revision/selector/new generation and admitted role-specific readiness (normal
+or explicitly held). Held is not functional readiness. Any possible side effect without complete
 postcondition and matching durable result returns HOLD.
 
 Integration contract: existing trusted Fabric owner must supply

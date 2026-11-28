@@ -28,14 +28,14 @@ BINDING = Binding(
 def active(release, generation):
     return Observation(
         BINDING.target, BINDING.manager, OLD.boot, release.selector_digest,
-        generation, release.artifact_digest, "owned", False, 0, True,
+        generation, release.artifact_digest, "owned", False, 0, True, "active", "ready",
     )
 
 
 def stopped(release):
     return Observation(
         BINDING.target, BINDING.manager, OLD.boot, release.selector_digest,
-        None, None, "absent", True, 0, True,
+        None, None, "absent", True, 0, True, "inactive", "not-running",
     )
 
 
@@ -132,7 +132,8 @@ def test_wrong_binding_never_invokes_host(change):
 @pytest.mark.parametrize("change", [
     {"manager": "foreign"}, {"boot": "new-boot"}, {"pending_jobs": 1},
     {"listener": "unknown"}, {"artifact_digest": "0" * 64},
-    {"cgroup_empty": True}, {"unit_loaded": False},
+    {"cgroup_empty": True}, {"unit_loaded": False}, {"state": "activating"},
+    {"readiness": "unknown"},
     {"generation": Generation("boot-one", 20, 101)},
 ])
 def test_unsafe_preimage_never_mutates(change):
@@ -203,3 +204,44 @@ def test_wrong_candidate_after_start_holds():
     result = run(host, authority, Phase.START_CANDIDATE, OLD)
     assert result.state == "HOLD" and result.attempted
     assert host.calls == ["start"]
+
+def test_equal_but_malformed_actual_readback_is_blocked():
+    host, authority = Host(), Authority()
+    before = host.state
+    # bool and int compare equal, so equality alone cannot prove identity.
+    host.state = replace(before, cgroup_empty=0)
+    assert host.state == before
+    assert run(host, authority, Phase.STOP_ORIGINAL, OLD, before).state == "BLOCKED"
+    assert not host.calls
+
+
+def test_candidate_stop_refuses_possible_old_generation():
+    host, authority = Host(active(CANDIDATE, NEW)), Authority()
+    assert run(host, authority, Phase.STOP_CANDIDATE, NEW).state == "BLOCKED"
+    assert not host.calls
+
+
+def test_held_candidate_is_not_normal_readiness():
+    host, authority = Host(stopped(ORIGINAL)), Authority()
+    host.absent.add(OLD)
+    binding = replace(BINDING, candidate_readiness="held")
+    executor = BoundedMaintenanceExecutor(binding=binding, host=host, authority=authority)
+
+    def held_start():
+        host.calls.append("start")
+        host.state = replace(active(CANDIDATE, NEW), readiness="held")
+
+    host.start_candidate = held_start
+    result = executor.execute(Request(binding, Phase.START_CANDIDATE, host.state, OLD))
+    assert result.state == "OBSERVED"
+    assert result.after.readiness == "held"
+    assert host.calls == ["start"]
+
+
+def test_held_plan_rejects_unexpected_normal_readiness():
+    host, authority = Host(stopped(ORIGINAL)), Authority()
+    host.absent.add(OLD)
+    binding = replace(BINDING, candidate_readiness="held")
+    executor = BoundedMaintenanceExecutor(binding=binding, host=host, authority=authority)
+    result = executor.execute(Request(binding, Phase.START_CANDIDATE, host.state, OLD))
+    assert result.state == "HOLD" and result.attempted

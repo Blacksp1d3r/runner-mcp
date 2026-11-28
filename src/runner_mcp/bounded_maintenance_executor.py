@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from threading import Lock
 from typing import Protocol
@@ -22,6 +22,9 @@ class Phase(Enum):
     STOP_ORIGINAL = "stop-original"
     START_CANDIDATE = "start-candidate"
     STOP_CANDIDATE = "stop-candidate"
+    STOP_HELD_FOR_PROMOTION = "stop-held-for-promotion"
+    START_READY_CANDIDATE = "start-ready-candidate"
+    STOP_READY_CANDIDATE = "stop-ready-candidate"
     RESTORE_ORIGINAL = "restore-original"
 
 
@@ -71,6 +74,26 @@ class Observation:
 
 
 @dataclass(frozen=True, slots=True)
+class Promotion:
+    """Separately sealed ready profile and its native retained custody receipt."""
+
+    ready: Release
+    receipt_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class PromotionLineage:
+    """Previous durable owner receipt and the exact held generation.
+
+    Shape validation is not receipt authentication: the existing Fabric
+    authority must independently resolve these against its phase history.
+    """
+
+    held_generation: Generation
+    prior_receipt_digest: str
+
+
+@dataclass(frozen=True, slots=True)
 class Binding:
     """Private immutable owner composition; never assembled from tool arguments."""
 
@@ -87,6 +110,7 @@ class Binding:
     listener_required: bool
     candidate_readiness: str = "ready"
     receipt_digest: str | None = None
+    promotion: Promotion | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +119,7 @@ class Request:
     phase: Phase
     expected_before: Observation
     retired: Generation
+    lineage: PromotionLineage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +146,9 @@ class FixedHost(Protocol):
     def generation_absent(self, generation: Generation) -> bool: ...
     def stop(self) -> None: ...
     def select_candidate(self) -> None: ...
+    def select_ready_candidate(self) -> None:
+        """Publish only the independently prebound ready profile, by native CAS."""
+        ...
     def select_original(self) -> None:
         """Recover the exact retained preimage, including pending-only custody."""
         ...
@@ -142,6 +170,11 @@ class FabricPhaseAuthority(Protocol):
 
         Resolve canonical target and exact plan, current owner/fence/revision,
         prior phase receipts, recovery preimage, effective exclusion and jobs.
+        For promotion independently verify the exact held generation and prior
+        receipt in lineage: held start -> promotion stop -> ready start ->
+        ready stop -> original recovery. Reject fork, replay and missing proof.
+        The ready profile must preserve the original rollback custody. Do not
+        release any cross-role exclusion merely because a ready process starts.
         Invoke action synchronously at most once under that continuous gate;
         supply a reservation-bound JIT guard and persist result before returning. Never replay on crash, lost receipt or
         expiry; retain reconciliation HOLD on possible effects. Without a
@@ -192,24 +225,52 @@ def _binding(value: object) -> bool:
         and type(value.listener_required) is bool
         and value.candidate_readiness in ("ready", "held")
         and _digest(value.receipt_digest)
+        and (
+            value.promotion is None
+            or (
+                type(value.promotion) is Promotion
+                and value.candidate_readiness == "held"
+                and _release(value.promotion.ready)
+                and value.promotion.ready.artifact_digest == value.candidate.artifact_digest
+                and value.promotion.ready.selector_digest not in (
+                    value.original.selector_digest, value.candidate.selector_digest,
+                )
+                and _digest(value.promotion.receipt_digest)
+                and value.promotion.receipt_digest != value.receipt_digest
+            )
+        )
     )
 
 
-def _custody(binding: Binding, observed: Observation, *states: CustodyState) -> bool:
+def _custody(
+    binding: Binding, observed: Observation, *states: CustodyState,
+    receipt_digest: str | None = None,
+) -> bool:
     proof = observed.custody
     return (
         type(proof) is CustodyProof
         and type(proof.state) is CustodyState
         and proof.state in states
         and _digest(proof.receipt_digest)
-        and proof.receipt_digest == binding.receipt_digest
+        and proof.receipt_digest == (receipt_digest or binding.receipt_digest)
     )
 
 
 def _release_custody(binding: Binding, observed: Observation, release: Release) -> bool:
     if release == binding.original:
         return _custody(binding, observed, CustodyState.ORIGINAL, CustodyState.PREPARED)
+    if binding.promotion is not None and release == binding.promotion.ready:
+        return _custody(
+            binding, observed, CustodyState.CANDIDATE,
+            receipt_digest=binding.promotion.receipt_digest,
+        )
     return _custody(binding, observed, CustodyState.CANDIDATE)
+
+
+def _start_custody(binding: Binding, observed: Observation, release: Release) -> bool:
+    if release == binding.original:
+        return _custody(binding, observed, CustodyState.ORIGINAL)
+    return _release_custody(binding, observed, release)
 
 
 def _identity(binding: Binding, observed: object) -> bool:
@@ -261,6 +322,49 @@ def _valid_request(binding: Binding, request: object) -> bool:
     ):
         return False
     before, retired = request.expected_before, request.retired
+    promotion, lineage = binding.promotion, request.lineage
+    promotion_phase = request.phase in (
+        Phase.STOP_HELD_FOR_PROMOTION, Phase.START_READY_CANDIDATE,
+        Phase.STOP_READY_CANDIDATE,
+    )
+    restore_ready = (
+        request.phase is Phase.RESTORE_ORIGINAL and promotion is not None
+        and _stopped(binding, before, promotion.ready)
+    )
+    restore_held = (
+        request.phase is Phase.RESTORE_ORIGINAL and promotion is not None
+        and _stopped(binding, before, binding.candidate)
+    )
+    stop_held_for_rollback = request.phase is Phase.STOP_CANDIDATE and promotion is not None
+    if promotion_phase or restore_ready or restore_held or stop_held_for_rollback:
+        if (
+            promotion is None or type(lineage) is not PromotionLineage
+            or not _generation(lineage.held_generation)
+            or lineage.held_generation == binding.original_generation
+            or lineage.held_generation.boot != binding.original_generation.boot
+            or not _digest(lineage.prior_receipt_digest)
+        ):
+            return False
+        held = lineage.held_generation
+        if request.phase in (Phase.STOP_HELD_FOR_PROMOTION, Phase.STOP_CANDIDATE):
+            return retired == held and _active(binding, before, binding.candidate) and (
+                before.generation == held
+            )
+        if request.phase is Phase.START_READY_CANDIDATE:
+            return retired == held and _stopped(binding, before, binding.candidate)
+        if request.phase is Phase.STOP_READY_CANDIDATE:
+            return (
+                retired not in (held, binding.original_generation)
+                and _active(binding, before, promotion.ready)
+                and before.generation == retired
+            )
+        if restore_held:
+            return retired == held
+        # Ready rollback only after the authority proves the stopped ready
+        # generation and its predecessor receipt. Ambiguous start stays HOLD.
+        return retired not in (held, binding.original_generation)
+    if lineage is not None:
+        return False
     if request.phase is Phase.STOP_ORIGINAL:
         return (
             retired == binding.original_generation
@@ -278,6 +382,8 @@ def _valid_request(binding: Binding, request: object) -> bool:
             retired == binding.original_generation
             and _stopped(binding, before, binding.original)
         )
+    if request.phase is not Phase.RESTORE_ORIGINAL:
+        return False
     # Recovery is a distinct admitted phase; the original/candidate stopped
     # selector and retired-generation lineage must match durable F35 custody.
     return (
@@ -340,17 +446,34 @@ class BoundedMaintenanceExecutor:
                     check_guard()
                     before = self._host.observe()
                     if before != request.expected_before or not _valid_request(
-                        binding, Request(binding, request.phase, before, request.retired)
+                        binding, replace(request, expected_before=before)
                     ):
                         receipt = Outcome("BLOCKED", "preimage-drift")
                         return receipt
                     phase = request.phase
-                    stop = phase in (Phase.STOP_ORIGINAL, Phase.STOP_CANDIDATE)
+                    stop = phase in (
+                        Phase.STOP_ORIGINAL, Phase.STOP_CANDIDATE,
+                        Phase.STOP_HELD_FOR_PROMOTION, Phase.STOP_READY_CANDIDATE,
+                    )
+                    # Before promotion-stop the held generation must still be
+                    # active. At every later boundary prove it retired as well.
+                    held = (
+                        request.lineage.held_generation
+                        if request.lineage is not None else None
+                    )
+
+                    def held_absent() -> bool:
+                        return held is None or self._host.generation_absent(held) is True
+
                     if (
                         (not stop and self._host.generation_absent(request.retired) is not True)
                         or (
                             phase is not Phase.STOP_ORIGINAL
                             and self._host.generation_absent(binding.original_generation) is not True
+                        )
+                        or (
+                            phase not in (Phase.STOP_HELD_FOR_PROMOTION, Phase.STOP_CANDIDATE)
+                            and not held_absent()
                         )
                     ):
                         receipt = Outcome("BLOCKED", "retired-generation-unproved")
@@ -360,6 +483,9 @@ class BoundedMaintenanceExecutor:
                         if phase in (Phase.STOP_ORIGINAL, Phase.RESTORE_ORIGINAL)
                         else binding.candidate
                     )
+                    if phase in (Phase.START_READY_CANDIDATE, Phase.STOP_READY_CANDIDATE):
+                        assert binding.promotion is not None
+                        release = binding.promotion.ready
                     if stop:
                         mutate(self._host.stop)
                     else:
@@ -375,23 +501,21 @@ class BoundedMaintenanceExecutor:
                                 and _custody(binding, before, CustodyState.PREPARED)
                             )
                         ):
-                            select = (
-                                self._host.select_candidate
-                                if phase is Phase.START_CANDIDATE
-                                else self._host.select_original
-                            )
+                            if phase is Phase.START_CANDIDATE:
+                                select = self._host.select_candidate
+                            elif phase is Phase.START_READY_CANDIDATE:
+                                select = self._host.select_ready_candidate
+                            else:
+                                select = self._host.select_original
                             mutate(select)
                             mutate(self._host.reload_manager)
                         current = self._host.observe()
-                        required_custody = (
-                            CustodyState.CANDIDATE if phase is Phase.START_CANDIDATE
-                            else CustodyState.ORIGINAL
-                        )
                         if (
                             not _stopped(binding, current, release)
-                            or not _custody(binding, current, required_custody)
+                            or not _start_custody(binding, current, release)
                             or self._host.generation_absent(request.retired) is not True
                             or self._host.generation_absent(binding.original_generation) is not True
+                            or not held_absent()
                         ):
                             receipt = Outcome(
                                 "HOLD" if attempted else "BLOCKED",
@@ -409,14 +533,16 @@ class BoundedMaintenanceExecutor:
                     else:
                         valid = (
                             _active(binding, after, release)
-                            and _custody(binding, after, required_custody)
+                            and _start_custody(binding, after, release)
                             and after.generation != request.retired
                             and after.generation != binding.original_generation
+                            and (held is None or after.generation != held)
                         )
                     if (
                         not valid
                         or self._host.generation_absent(request.retired) is not True
                         or self._host.generation_absent(binding.original_generation) is not True
+                        or not held_absent()
                     ):
                         receipt = Outcome("HOLD", "post-action-proof-incomplete", True)
                     else:

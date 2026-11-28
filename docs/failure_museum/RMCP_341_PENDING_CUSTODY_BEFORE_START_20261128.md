@@ -16,3 +16,20 @@ both immutable event parents, require exact next patch, preserve the pinned
 historical 0.1.88 and its legacy-only systemd branch, and use the actual
 registered ServiceManager for every version from 0.1.202. No skipped
 upgrade/rollback proof or production changes. Exact fresh CI required.
+
+## Prior phase HOLD flattened into BLOCKED (0.1.203)
+
+Exact main artifact 15277878207 (validation 46182215313), executor Git blob
+79479e5b7e5b345cd99be2cc07c69945583f0bff. A synthetic Fabric authority
+returning HOLD for a prior possible effect without a fresh callback was
+flattened into BLOCKED/attempted=false; an unavailable response or unexpected
+previous OBSERVED was similarly misclassified. No host effects or actual
+deployed failure asserted. Root cause: the final no-callback branch treated
+all responses as an explicit no-effect denial.
+
+Forty failing boundary cases and nine passing controls on the exact wheel
+module; 49/49 pass after the narrow classification correction. All four
+phases, explicit denial, malformed results, transport loss, delayed
+callback and retained normal lifecycle exercised with synthetic authority
+and host. Full exact-head CI remains required. No new authority, transport,
+dependency, deployment or automatic recovery. See [#341](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7244943608).

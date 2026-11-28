@@ -82,3 +82,15 @@ must independently define and verify equivalent state from their existing
 retained recovery custody; do not manufacture a proof from a selector or
 a caller boolean. Existing synthetic adapters need the new typed proof;
 this is a private source contract, not a public MCP schema or live upgrade.
+
+## Prior-phase ambiguity without a new callback
+
+An existing owner reservation may return HOLD without invoking a new
+callback, or its durable response may be unavailable. The absence of a new
+callback does not prove absence of earlier effects. Only a typed explicit
+BLOCKED with attempted=false and no observation is a no-effect denial.
+Every other no-callback response (including transport failure and a prior
+OBSERVED receipt) stays HOLD with possible prior effects and no new
+observation. A late callback cannot execute after return. This is a
+conservative result classification, not a new reservation, retry, receipt
+store or authority; the owner must reconcile its existing durable phase.

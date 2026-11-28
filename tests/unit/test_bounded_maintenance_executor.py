@@ -403,3 +403,55 @@ def test_stop_custody_drift_holds():
 def test_missing_retained_receipt_binding_rejected():
     with pytest.raises(ValueError, match="invalid private maintenance binding"):
         BoundedMaintenanceExecutor(binding=replace(BINDING, receipt_digest=None), host=Host())
+
+class _PretendBlocked:
+    def __eq__(self, other):
+        return other == "BLOCKED"
+
+
+@pytest.mark.parametrize("phase,before,retired", [
+    (Phase.STOP_ORIGINAL, active(ORIGINAL, OLD), OLD),
+    (Phase.START_CANDIDATE, stopped(ORIGINAL), OLD),
+    (Phase.STOP_CANDIDATE, active(CANDIDATE, NEW), NEW),
+    (Phase.RESTORE_ORIGINAL, stopped(CANDIDATE), NEW),
+])
+@pytest.mark.parametrize("returned,expected", [
+    (Outcome("BLOCKED", "foreign-owner"), "BLOCKED"),
+    (Outcome("HOLD", "reconcile-required", True), "HOLD"),
+    (Outcome("HOLD", "reconcile-required", False), "HOLD"),
+    (Outcome("OBSERVED", "prior-receipt", True, stopped(ORIGINAL)), "HOLD"),
+    (Outcome("BLOCKED", "ambiguous", True), "HOLD"),
+    (Outcome("BLOCKED", "malformed", 0), "HOLD"),
+    (Outcome("BLOCKED", "stale-result", False, stopped(ORIGINAL)), "HOLD"),
+    (Outcome(_PretendBlocked(), "malformed"), "HOLD"),
+    (None, "HOLD"),
+    ({"state": "BLOCKED"}, "HOLD"),
+    (OSError("synthetic unavailable authority"), "HOLD"),
+])
+def test_no_callback_does_not_erase_prior_phase_uncertainty(
+    phase, before, retired, returned, expected,
+):
+    """An unavailable or uncertain previous reservation cannot be retried."""
+    reads = []
+    callbacks = []
+
+    class NoHost:
+        def __getattr__(self, name):
+            reads.append(name)
+            raise AssertionError("unexpected host access")
+
+    class PriorPhase:
+        def execute_once(self, request, action):
+            callbacks.append(action)
+            if isinstance(returned, Exception):
+                raise returned
+            return returned
+
+    result = run(NoHost(), PriorPhase(), phase, retired, before)
+    assert result.state == expected
+    assert result.attempted is (expected == "HOLD")
+    assert result.after is None
+    assert not reads
+    # A faulty delayed invocation must not act after the executor returned.
+    assert callbacks[0](None).state == "HOLD"
+    assert not reads

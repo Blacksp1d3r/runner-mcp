@@ -285,3 +285,23 @@ def test_label_update_requires_independent_exact_readback(
 
     # No automatic retry or compensating provider write after ambiguity.
     assert [call[0] for call in session.calls] == ["get", "put", "get"]
+
+
+def test_label_restore_requires_confirmed_configured_admission_label(tmp_path: Path) -> None:
+    session = FakeSession()
+    defaults = [{"name": "self-hosted", "type": "read-only"}]
+    session.responses.extend(
+        [
+            {"total_count": 1, "runners": [runner_payload(labels=defaults)]},
+            {"labels": runner_payload()["labels"]},
+            {"total_count": 1, "runners": [runner_payload()]},
+        ]
+    )
+
+    result = CIRunnerGitHubController(session).set_custom_labels(
+        spec(tmp_path), runner_id=42, labels=("aifordable-ci",)
+    )
+
+    assert result.custom_labels == ("aifordable-ci",)
+    assert [call[0] for call in session.calls] == ["get", "put", "get"]
+    assert session.calls[1][2] == {"labels": ["aifordable-ci"]}

@@ -4,15 +4,24 @@ from dataclasses import replace
 
 import pytest
 
+from test_bounded_maintenance_promotion import (
+    BINDING,
+    CANDIDATE,
+    HELD,
+    LINEAGE,
+    OLD,
+    ORIGINAL,
+    Authority,
+    Host,
+    execute,
+    obs,
+)
+
 from runner_mcp.bounded_maintenance_executor import (
     BoundedMaintenanceExecutor,
     Outcome,
     Phase,
     Request,
-)
-from test_bounded_maintenance_promotion import (
-    BINDING, CANDIDATE, HELD, LINEAGE, OLD, ORIGINAL,
-    Authority, Host, execute, obs,
 )
 
 

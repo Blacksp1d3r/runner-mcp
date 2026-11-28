@@ -381,3 +381,29 @@ def test_post_owner_receipt_revision_drift_fails_closed(prepared, installed_reco
 def test_stable_receipt_with_installed_record_qualifies(prepared):
     result = qualify_serving_build(**prepared, installed_record_required=True)
     assert result is not None and result.source_revision == REV
+
+
+@pytest.mark.parametrize("change", ["removed-function", "version", "foreign-origin", "generation"])
+def test_owner_cannot_change_attested_observation(prepared, monkeypatch, tmp_path, change):
+    import runner_mcp.active_build_provenance as p
+
+    original = prepared["independent_owner_verifier"]
+
+    def mutate(challenge):
+        assert original(challenge)
+        if change == "removed-function":
+            del prepared["modules"]["runner_mcp.server"].active_response
+        elif change == "version":
+            prepared["modules"]["runner_mcp"].__version__ = "0.1.174"
+        elif change == "foreign-origin":
+            module = prepared["modules"]["runner_mcp.server"]
+            foreign = tmp_path / "foreign.py"
+            foreign.write_bytes(Path(module.__file__).read_bytes())
+            module.__file__ = str(foreign)
+            module.__spec__.origin = str(foreign)
+        else:
+            monkeypatch.setattr(p, "_process_generation", lambda: (124, 10**30))
+        return True
+
+    prepared["independent_owner_verifier"] = mutate
+    assert qualify_serving_build(**prepared, installed_record_required=True) is None

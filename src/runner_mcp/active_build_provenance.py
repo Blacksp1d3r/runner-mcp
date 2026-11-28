@@ -558,6 +558,25 @@ def qualify_serving_build(
                     wheel, installed_package, wheel_sha,
                 ).get("state") != "offline_installed_record_match")):
             return None
+        # Re-observe the exact process and measured code after the owner check.
+        # A removed function, changed module origin or stale epoch must not
+        # retain the earlier challenge digest merely because disk still matches.
+        current_generation = _process_generation()
+        if (
+            current_generation is None
+            or current_generation[0] != ticks
+            or os.getpid() != challenge.pid
+            or (modules is None and sys.modules is not current)
+            or not _current_python_imports_are_installed(installed_package, current)
+        ):
+            return None
+        final_observation = observe_current_process_modules(
+            imported_version=loaded_version,
+            installed_distribution_version=installed_version,
+            modules=current,
+        )
+        if final_observation != observation:
+            return None
         return QualifiedActiveBuild(
             source_revision=source_revision, artifact_digest=wheel_sha,
             build_version=loaded_version, serving_epoch=serving_epoch,

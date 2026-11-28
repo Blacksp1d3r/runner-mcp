@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 import pytest
-
 from test_bounded_maintenance_promotion import (
     BINDING,
     CANDIDATE,

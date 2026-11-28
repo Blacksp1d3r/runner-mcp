@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -361,3 +362,214 @@ def test_replayed_identical_custody_is_idempotent_but_foreign_commit_denied(inst
         installer.retain_installed_wheel_provenance(
             **{**args, "target_commit": BEFORE},
         )
+
+
+
+def test_full_installed_wheel_owner_binding_over_authenticated_mcp(installation):
+    """Actual app and full package; test-local owner is NOT a live trust anchor."""
+    root, installer, python, package = installation
+    source = root / "source"
+    source.mkdir()
+    repo = SOURCE_DIR.parents[1]
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copyfile(repo / name, source / name)
+    shutil.copytree(
+        repo / "src", source / "src",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"),
+    )
+    # Existing setuptools dependency, offline build; no external package fetch.
+    wheel_dir = root / "built"
+    wheel_dir.mkdir(mode=0o700)
+    built = _call(
+        Path(sys.executable), "-m", "pip", "wheel", "--no-build-isolation",
+        "--no-deps", "--no-index", "--wheel-dir", str(wheel_dir), str(source),
+    )
+    assert built.returncode == 0, built.stderr[-2000:]
+    wheels = list(wheel_dir.glob("*.whl"))
+    assert len(wheels) == 1
+    staged = _install(installer, wheels[0], job=JOB)
+    captured = installer.retain_installed_wheel_provenance(
+        job_id=JOB, target_commit=REV, baseline_commit=None,
+        baseline_wheel_sha256=None, installed_package=package,
+    )
+    sha = captured["artifact_digest"]
+    assert sha == hashlib.sha256(staged.read_bytes()).hexdigest()
+    custody = installer.artifacts_root.parent / "artifact-custody" / "sha256" / sha[:2]
+    wheel = custody / sha
+    receipt = custody / (sha + ".receipt.json")
+    lineage = custody / (sha + "." + JOB + ".lineage.json")
+    installer.cleanup_job(JOB)
+    app_root = root / "app"
+    app_root.mkdir(mode=0o700)
+    program = """
+import json
+import os
+import sys
+from pathlib import Path
+from importlib.metadata import version
+
+import runner_mcp
+from runner_mcp.active_build_provenance import ActiveBuildOwnerInputs
+from runner_mcp.config import ProjectConfig, ProjectRegistry
+from runner_mcp.server import Settings, create_app
+from starlette.testclient import TestClient
+
+root, wheel, receipt, lineage, package = map(Path, sys.argv[1:6])
+rev, sha, job = sys.argv[6:9]
+assert Path(runner_mcp.__file__).parent == package
+assert runner_mcp.__version__ == version("aifordable-runner-mcp")
+project = root / "project"
+project.mkdir()
+settings = Settings(
+    bearer_token="x" * 32,
+    auth_issuer="https://auth.example.invalid/",
+    resource_url="https://mcp.example.invalid/mcp",
+    projects_config=root / "projects.yml",
+    audit_log=root / "audit.jsonl",
+    operator_stop_file=root / "operator.stop",
+    rate_limit_per_minute=60,
+    retention_confirmed=True,
+)
+registry = ProjectRegistry(projects={"demo": ProjectConfig(
+    display_name="Demo", repository="example/demo", root=project,
+)})
+seen = []
+allow = True
+
+def synthetic_owner(challenge):
+    seen.append(challenge)
+    return (
+        allow and challenge.source_revision == rev
+        and challenge.artifact_digest == sha
+        and challenge.loaded_version == runner_mcp.__version__
+        and challenge.pid == os.getpid() and challenge.start_ticks > 0
+        and challenge.self_update_job_id == job
+        and len(challenge.selected_loaded_code_sha256) == 64
+        and len(challenge.serving_epoch) == 32
+    )
+
+owner = ActiveBuildOwnerInputs(
+    receipt=receipt, wheel=wheel, installed_package=package,
+    independent_owner_verifier=synthetic_owner, lineage=lineage,
+)
+app = create_app(settings=settings, registry=registry, active_build_owner=owner)
+headers = {
+    "Authorization": "Bearer " + "x" * 32,
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+with TestClient(app, base_url="https://mcp.example.invalid") as client:
+    init = client.post("/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "isolated-owner-test", "version": "1"}},
+    })
+    assert init.status_code == 200
+    headers["Mcp-Session-Id"] = init.headers["mcp-session-id"]
+    ready = client.post("/mcp", headers=headers, json={
+        "jsonrpc": "2.0", "method": "notifications/initialized", "params": {},
+    })
+    assert ready.status_code == 202
+
+    def call(name, number):
+        response = client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": number, "method": "tools/call",
+            "params": {"name": name, "arguments": {}},
+        })
+        assert response.status_code == 200
+        events = [json.loads(line.removeprefix("data: "))
+                  for line in response.text.splitlines() if line.startswith("data: ")]
+        assert len(events) == 1 and events[0]["id"] == number
+        result = events[0]["result"]
+        assert result["isError"] is False
+        assert str(root) not in response.text and "x" * 32 not in response.text
+        return json.loads(result["content"][0]["text"])
+
+    identity = call("build_identity", 2)
+    if identity["source_revision"] != rev:
+        # Read-only diagnosis of the exact real installed package gates.
+        import runner_mcp.active_build_provenance as p
+        generation = p._process_generation()
+        modules = dict(sys.modules)
+        package_modules = {
+            n: m for n, m in modules.items()
+            if n == "runner_mcp" or n.startswith("runner_mcp.")
+        }
+        import marshal
+        from types import CodeType
+
+        def details(name, module):
+            source = Path(module.__file__)
+            expected = {}
+            def collect(code):
+                for child in code.co_consts:
+                    if type(child) is CodeType:
+                        expected.setdefault(child.co_qualname, child)
+                        collect(child)
+            collect(compile(source.read_bytes(), str(source), "exec", dont_inherit=True))
+            failed = []
+            for symbol, code in p._module_code_items(name, module):
+                original = expected.get(symbol)
+                if original is None:
+                    failed.append([symbol, "generated", Path(code.co_filename).name,
+                                   code.co_qualname])
+                else:
+                    actual = p._normalized_code(code)
+                    compiled = p._normalized_code(original)
+                    if marshal.dumps(actual) != marshal.dumps(compiled):
+                        failed.append([symbol, "different", Path(code.co_filename).name,
+                                       code.co_qualname, actual == compiled,
+                                       marshal.dumps(actual, 2) == marshal.dumps(compiled, 2)])
+            return failed
+
+        print(json.dumps({
+            "generation": generation is not None,
+            "receipt": p.offline_artifact_receipt_preflight(receipt, wheel, package)["state"],
+            "wheel_record": p._wheel_record_matches(wheel, sha),
+            "installed_record": p.offline_installed_record_preflight(wheel, package, sha)["state"],
+            "lineage": p._validated_self_update_lineage(lineage, wheel, receipt, rev, sha)
+                       == (job, None, None),
+            "ctime": bool(generation and p._installed_files_predate_process(package, generation[1])),
+            "imports": p._current_python_imports_are_installed(package, package_modules),
+            "invalid_module_code": [
+                name for name, module in package_modules.items()
+                if not p._loaded_code_matches_installed_sources(package, {name: module})
+            ],
+            "code_details": {
+                name: details(name, module)
+                for name, module in package_modules.items()
+                if not p._loaded_code_matches_installed_sources(package, {name: module})
+            },
+            "observation": p.observe_current_process_modules(
+                imported_version=runner_mcp.__version__,
+                installed_distribution_version=version("aifordable-runner-mcp"),
+            )["state"],
+            "callback_count": len(seen),
+        }), file=sys.stderr, flush=True)
+    assert identity["source_revision"] == rev, (identity, len(seen))
+    assert identity["artifact_digest"] == sha
+    status = call("runtime_status", 3)
+    assert status["active_build_provenance_verified"] is True
+    assert status["active_artifact_revision"] == rev
+    assert status["active_artifact_digest"] == sha
+    assert status["serving_instance_epoch_authenticated"] is True
+    assert status["six_role_process_roster_verified"] is False
+    assert status["self_update_ready"] is False
+    assert seen and all(c.serving_epoch == status["serving_instance_epoch"] for c in seen)
+    allow = False
+    denied_identity = call("build_identity", 4)
+    assert denied_identity["source_revision"] is None
+    assert denied_identity["artifact_digest"] is None
+    denied_status = call("runtime_status", 5)
+    assert denied_status["active_build_provenance_verified"] is False
+    assert denied_status["active_artifact_digest"] is None
+    assert denied_status["serving_instance_epoch_authenticated"] is False
+    assert denied_status["self_update_ready"] is False
+print("FULL_WHEEL_SYNTHETIC_OWNER_HTTP_PASS")
+"""
+    result = _call(
+        python, "-c", program, str(app_root), str(wheel), str(receipt),
+        str(lineage), str(package), REV, sha, JOB,
+    )
+    assert result.returncode == 0, result.stderr[-12000:]
+    assert "FULL_WHEEL_SYNTHETIC_OWNER_HTTP_PASS" in result.stdout

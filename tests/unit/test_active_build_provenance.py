@@ -407,3 +407,65 @@ def test_owner_cannot_change_attested_observation(prepared, monkeypatch, tmp_pat
 
     prepared["independent_owner_verifier"] = mutate
     assert qualify_serving_build(**prepared, installed_record_required=True) is None
+
+
+
+@pytest.mark.parametrize(
+    "mutation", ["none", "wrapped-code", "wrapped-pointer", "closure", "undeclared", "unwrapped", "missing"],
+)
+def test_exact_contextmanager_code_and_closure(tmp_path, mutation):
+    from runner_mcp.active_build_provenance import _loaded_code_matches_installed_sources
+
+    source = (
+        b"from contextlib import contextmanager\n"
+        b"@contextmanager\n"
+        b"def lock():\n"
+        b"    yield 'correct'\n"
+        b"class Lock:\n"
+        b"    @contextmanager\n"
+        b"    def hold(self):\n"
+        b"        yield 'correct'\n"
+    )
+    if mutation == "undeclared":
+        source = source.replace(b"@contextmanager\n", b"", 1)
+    path = tmp_path / "fixture.py"
+    path.write_bytes(source)
+    name = "runner_mcp.synthetic_context_fixture"
+    module = fake_module(name, path, source)
+
+    def altered():
+        yield "bad"
+
+    if mutation == "wrapped-code":
+        module.lock.__wrapped__.__code__ = altered.__code__
+    elif mutation == "wrapped-pointer":
+        module.lock.__wrapped__ = altered
+    elif mutation == "closure":
+        module.lock.__closure__[0].cell_contents = altered
+    elif mutation == "undeclared":
+        module.lock = module.contextmanager(module.lock)
+    elif mutation == "unwrapped":
+        module.lock = module.lock.__wrapped__
+    elif mutation == "missing":
+        del module.lock
+    assert _loaded_code_matches_installed_sources(tmp_path, {name: module}) is (
+        mutation == "none"
+    )
+
+
+def test_code_comparison_ignores_reference_sharing_not_changed_code():
+    from runner_mcp.active_build_provenance import _code_comparison_bytes
+
+    module = compile("def run():\n    return 0\n", "<fixture>", "exec")
+    code = module.co_consts[0]
+    first = bytes(bytearray(b"immutable example constant"))
+    second = bytes(bytearray(b"immutable example constant"))
+    assert first == second and first is not second
+    shared = code.replace(co_consts=(None, first, first))
+    separate = code.replace(co_consts=(None, first, second))
+    changed = code.replace(co_consts=(None, first, b"changed"))
+    assert _code_comparison_bytes(shared) == _code_comparison_bytes(separate)
+    assert _code_comparison_bytes(shared) != _code_comparison_bytes(changed)
+    assert _code_comparison_bytes(shared) != _code_comparison_bytes(
+        shared.replace(co_firstlineno=shared.co_firstlineno + 1)
+    )

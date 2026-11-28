@@ -495,6 +495,33 @@ with TestClient(app, base_url="https://mcp.example.invalid") as client:
             n: m for n, m in modules.items()
             if n == "runner_mcp" or n.startswith("runner_mcp.")
         }
+        import marshal
+        from types import CodeType
+
+        def details(name, module):
+            source = Path(module.__file__)
+            expected = {}
+            def collect(code):
+                for child in code.co_consts:
+                    if type(child) is CodeType:
+                        expected.setdefault(child.co_qualname, child)
+                        collect(child)
+            collect(compile(source.read_bytes(), str(source), "exec", dont_inherit=True))
+            failed = []
+            for symbol, code in p._module_code_items(name, module):
+                original = expected.get(symbol)
+                if original is None:
+                    failed.append([symbol, "generated", Path(code.co_filename).name,
+                                   code.co_qualname])
+                else:
+                    actual = p._normalized_code(code)
+                    compiled = p._normalized_code(original)
+                    if marshal.dumps(actual) != marshal.dumps(compiled):
+                        failed.append([symbol, "different", Path(code.co_filename).name,
+                                       code.co_qualname, actual == compiled,
+                                       marshal.dumps(actual, 2) == marshal.dumps(compiled, 2)])
+            return failed
+
         print(json.dumps({
             "generation": generation is not None,
             "receipt": p.offline_artifact_receipt_preflight(receipt, wheel, package)["state"],
@@ -508,6 +535,11 @@ with TestClient(app, base_url="https://mcp.example.invalid") as client:
                 name for name, module in package_modules.items()
                 if not p._loaded_code_matches_installed_sources(package, {name: module})
             ],
+            "code_details": {
+                name: details(name, module)
+                for name, module in package_modules.items()
+                if not p._loaded_code_matches_installed_sources(package, {name: module})
+            },
             "observation": p.observe_current_process_modules(
                 imported_version=runner_mcp.__version__,
                 installed_distribution_version=version("aifordable-runner-mcp"),
@@ -539,5 +571,5 @@ print("FULL_WHEEL_SYNTHETIC_OWNER_HTTP_PASS")
         python, "-c", program, str(app_root), str(wheel), str(receipt),
         str(lineage), str(package), REV, sha, JOB,
     )
-    assert result.returncode == 0, result.stderr[-5000:]
+    assert result.returncode == 0, result.stderr[-12000:]
     assert "FULL_WHEEL_SYNTHETIC_OWNER_HTTP_PASS" in result.stdout

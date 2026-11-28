@@ -33,3 +33,14 @@ phases, explicit denial, malformed results, transport loss, delayed
 callback and retained normal lifecycle exercised with synthetic authority
 and host. Full exact-head CI remains required. No new authority, transport,
 dependency, deployment or automatic recovery. See [#341](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7244943608).
+
+
+## Conflicting durable receipt after a blocked callback (0.1.205)
+
+Exact merged source 72eead5bb9ab696736c564fa57c1b7a5b4962ac8 still classified
+a contradictory durable receipt as BLOCKED when its local callback was
+blocked before host access. Across all four phases, 12 failing review
+cases and four exact-denial controls. Narrow local correction plus prior
+49 boundary cases: 65/65 PASS using synthetic authority/host, no host access
+for the new cases. New canonical tests and full exact-head CI are required.
+No deployed failure asserted, no new authority or live action.

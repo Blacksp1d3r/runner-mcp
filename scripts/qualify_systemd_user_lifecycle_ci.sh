@@ -127,6 +127,8 @@ restored_restart="$(systemctl --user show "$unit" --property=RestartUSec --value
 systemctl --user disable --now "$unit"
 [[ "$(systemctl --user is-enabled "$unit" 2>/dev/null || :)" != "enabled" ]]
 [[ "$(systemctl --user is-active "$unit" 2>/dev/null || :)" != "active" ]]
+# F35: exercise the bounded executor on the SAME inactive test-owned unit.
+PYTHONPATH=src python3 scripts/qualify_f35_bounded_maintenance_ci.py
 # Test ONLY the disposable GitHub-hosted runner scheduler with harmless /usr/bin/true.
 # There must be no pre-existing owner crontab; never replace third-party cron entries.
 command -v crontab >/dev/null

@@ -53,3 +53,8 @@ and AF227 V19's existing fixed_api_action and durable_dropin
 publish_prepared/recover are the reuse points for the private owner adapter.
 They are not themselves a continuous Fabric fence. No live invocation or
 change to these retained review packages is part of this source PR.
+
+Native test target: reuse the existing #866 disposable user-systemd CI job
+and its exact synthetic sleep unit. Exercise real stop/new process/start/stop/
+byte-exact restore/new process, with kernel generation and cgroup readback.
+The test-only gate remains synthetic; no original F35 authority is inferred.

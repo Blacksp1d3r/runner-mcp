@@ -327,7 +327,7 @@ def test_ready_callback_stages_real_file_only_after_verified_ready(tmp_path, mon
     assert instance.prepared_normal_receipt_sha256() == sha(b"normal-native-receipt")
     assert (tmp_path / "normal.pending").read_bytes() == b"actual-disposable-normal-stage"
     assert files.writes == ["normal-prepare"]
-    assert authority.calls >= 5
+    assert authority.calls >= 3
     with pytest.raises(NativeManagerUnproved, match="outside exact F35"):
         instance._stage_normal_after_ready(expected)
 

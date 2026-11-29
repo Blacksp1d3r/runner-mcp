@@ -1757,10 +1757,12 @@ def build_mcp(
         return result
 
     @mcp.tool()
-    def fabric_repository_mirrors_activate() -> dict:
+    def fabric_repository_mirrors_activate(first_iit_source_only: bool = False) -> dict:
         """Activate fixed private F34 mirror bindings without running reconcile."""
         try:
-            result = fabric_repository_mirror_activator.activate()
+            result = fabric_repository_mirror_activator.activate(
+                first_iit_source_only=first_iit_source_only
+            )
         except (
             FabricRepositoryMirrorActivationError,
             OperatorStopActive,

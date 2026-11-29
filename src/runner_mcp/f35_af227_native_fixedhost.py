@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from .bounded_maintenance_executor import (
@@ -28,6 +28,8 @@ from .bounded_maintenance_executor import (
     Phase,
     PhaseGuard,
     PolicySample,
+    Promotion,
+    Release,
     Request,
 )
 from .f35_original_api_native_manager import (
@@ -271,20 +273,25 @@ class GuardedAF227PhaseAuthority:
             token = _RUNNING_NATIVE.set(scope)
             try:
                 result = action(guard)
-                # F35's existing START_READY_CANDIDATE gate also reserves
-                # immutable Normal PREPARATION. Never stage before Ready has
-                # actually started and the unmodified executor has verified
-                # its postcondition and returned OBSERVED.
+                # Stage the *next* immutable profile under the existing
+                # admitted prior phase, after its actual process postcondition
+                # and before F35 seals that phase. Both receipts are inode-
+                # bound only after AF227's real owner-native filesystem write.
                 if (
-                    request.phase is Phase.START_READY_CANDIDATE
-                    and type(result) is Outcome and result.state == "OBSERVED"
+                    type(result) is Outcome and result.state == "OBSERVED"
                     and result.attempted is True and result.after is not None
                 ):
                     try:
-                        self._host._stage_normal_after_ready(result.after)
+                        if (
+                            request.phase is Phase.START_CANDIDATE
+                            and request.binding.promotion is None
+                        ):
+                            self._host._stage_ready_after_held(result.after)
+                        elif request.phase is Phase.START_READY_CANDIDATE:
+                            self._host._stage_normal_after_ready(result.after)
                     except Exception:  # noqa: BLE001 - possibly durable native effect
                         return Outcome(
-                            "HOLD", "post-ready-normal-preparation-unproved", True,
+                            "HOLD", "next-native-profile-preparation-unproved", True,
                         )
                 return result
             finally:
@@ -520,14 +527,83 @@ class AF227OwnerFixedHost(FixedHost):
         self._phase(Phase.START_CANDIDATE)
         self._side.select_candidate()
 
-    def select_ready_candidate(self) -> None:
-        self._phase(Phase.START_READY_CANDIDATE)
-        if not _sha(self._held_sha):
-            raise NativeManagerUnproved("retained Held receipt unavailable")
+    def _stage_ready_after_held(self, expected_held: Observation) -> None:
+        """Stage true Ready inode under original Held-start F35 reservation.
+
+        No future Ready receipt can be prebound before this actual file write.
+        The Held process, listener and manager MUST remain stable with the
+        pending Ready sidecar; changes retain durable HOLD.
+        """
+        self._phase(Phase.START_CANDIDATE)
+        if (
+            self._binding.promotion is not None
+            or not _sha(self._held_sha) or self._ready_sha is not None
+        ):
+            raise NativeManagerUnproved("Held not ready for first Ready receipt")
+        first, second = self.observe(), self.observe()
+        if first != expected_held or second != first:
+            raise NativeManagerUnproved("Held process/manager not independently stable")
+        self._phase(Phase.START_CANDIDATE)
         staged = self._files.prepare_ready_from_held(
             self._binding.operation, self._held_sha,
         )
         self._ready_sha = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
+        self._phase(Phase.START_CANDIDATE)
+        after, readback = self.observe(), self.observe()
+        if (
+            after != expected_held or readback != after
+            or self._disk().ready_receipt_sha256 != self._ready_sha
+        ):
+            raise NativeManagerUnproved("pending Ready altered live Held or receipt")
+
+    def bind_prepared_promotion(
+        self, promotion: Promotion, *, previous: Outcome,
+    ) -> Binding:
+        """One-way private binding after F35's durable Held-start observation.
+
+        The following executor phases keep the SAME F35 operation/plan/fence,
+        but now include the *real* Ready receipt created after Held start.
+        This does not grant a phase or mutate systemd/files itself.
+        """
+        if (
+            self._binding.promotion is not None
+            or type(promotion) is not Promotion
+            or type(previous) is not Outcome
+            or previous.state != "OBSERVED"
+            or previous.reason != "phase-postcondition-proved"
+            or previous.attempted is not True
+            or not _sha(self._ready_sha)
+            or promotion.receipt_digest != self._ready_sha
+            or promotion.ready.artifact_digest != self._binding.candidate.artifact_digest
+        ):
+            raise NativeManagerUnproved("real native Ready promotion receipt mismatch")
+        try:
+            from aifordable_api.af227_e8_native_files import READY_HASH
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 pinned Ready profile unavailable") from exc
+        if promotion.ready.selector_digest != READY_HASH:
+            raise NativeManagerUnproved("Ready promotion not bound to AF native profile")
+        observed, readback = self.observe(), self.observe()
+        if (
+            observed != previous.after or readback != observed
+            or observed.selector_digest != self._binding.candidate.selector_digest
+            or observed.state != "active" or observed.readiness != "held"
+            or self._disk().ready_receipt_sha256 != self._ready_sha
+        ):
+            raise NativeManagerUnproved("original Held/Ready preparation drifted")
+        binding = replace(self._binding, promotion=promotion)
+        self._binding = binding
+        return binding
+
+    def select_ready_candidate(self) -> None:
+        self._phase(Phase.START_READY_CANDIDATE)
+        if (
+            not (_sha(self._held_sha) and _sha(self._ready_sha))
+            or self._binding.promotion is None
+            or self._binding.promotion.receipt_digest != self._ready_sha
+            or self._disk().ready_receipt_sha256 != self._ready_sha
+        ):
+            raise NativeManagerUnproved("genuine pre-staged Ready receipt unavailable")
         self._side = self._build_side()
         self._phase(Phase.START_READY_CANDIDATE)
         self._side.select_ready_candidate()

@@ -4,8 +4,14 @@ from dataclasses import replace
 
 import pytest
 
+from runner_mcp.bounded_maintenance_executor import (
+    BoundedMaintenanceExecutor,
+    NormalPolicyPhasePlan,
+    Outcome,
+    Phase,
+    Request,
+)
 from test_af227_publication_confirmation import (
-    CONFIRMATION,
     P_RECEIPT,
     P_SAMPLE,
     PUBLICATION,
@@ -22,15 +28,6 @@ from test_normal_policy_evidence import (
     READY,
     READY_REQUEST,
 )
-
-from runner_mcp.bounded_maintenance_executor import (
-    BoundedMaintenanceExecutor,
-    NormalPolicyPhasePlan,
-    Outcome,
-    Phase,
-    Request,
-)
-
 
 P_REQUEST = Request(
     BINDING, Phase.PUBLISH_NORMAL_POLICY, BEFORE.observation,

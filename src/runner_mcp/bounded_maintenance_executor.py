@@ -1201,6 +1201,35 @@ class BoundedMaintenanceExecutor:
                             else:
                                 select = self._host.select_original
                             mutate(select)
+                            # A successful native CAS return alone does not
+                            # prove that the new disk selector and retained
+                            # owner receipt were actually published. Refuse a
+                            # manager reload until two independent stable
+                            # pre-reload observations prove the exact target.
+                            disk = self._host.observe()
+                            disk_readback = self._host.observe()
+                            if (
+                                not _observation(disk)
+                                or disk_readback != disk
+                                or disk.target != binding.target
+                                or disk.manager != binding.manager
+                                or disk.boot != binding.original_generation.boot
+                                or disk.selector_digest != release.selector_digest
+                                or not _start_custody(binding, disk, release)
+                                or disk.generation is not None
+                                or disk.artifact_digest is not None
+                                or disk.listener != "absent"
+                                or disk.cgroup_empty is not True
+                                or disk.pending_jobs != 0
+                                or disk.unit_loaded is not True
+                                or disk.state != "inactive"
+                                or disk.readiness != "not-running"
+                                or disk.need_daemon_reload is not True
+                                or self._host.generation_absent(request.retired) is not True
+                            ):
+                                return Outcome(
+                                    "HOLD", "pre-reload-native-selector-unproved", True,
+                                )
                             mutate(self._host.reload_manager)
                         current = self._host.observe()
                         if (

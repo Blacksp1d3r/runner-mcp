@@ -1,3 +1,16 @@
+## 0.1.219 — #341 prove native selector/custody before pre-P manager reload (SOURCE ONLY)
+
+- The existing start/restore selector path now requires two stable native disk readbacks
+  with the exact owner custody, stopped generation and pending manager reload
+  **before** calling the separately guarded daemon-reload.
+- A silent/no-op or wrong-custody selector CAS returns HOLD without reload or start;
+  a drifting second readback also refuses reload. The normal proven path is unchanged.
+- Reuses the existing `FixedHost`, Fabric phase gate and retention; does not add
+  an actor, lease, service, dependency or physical permission. AF227 still owns
+  the e8 native Original/P/C3 actor and F35 retains live phase authority.
+
+---
+
 ## 0.1.218 — #341 verify Original disk before post-P C3 manager reload (SOURCE ONLY)
 
 - After the separately admitted AF227 native post-P file-only Original recovery,

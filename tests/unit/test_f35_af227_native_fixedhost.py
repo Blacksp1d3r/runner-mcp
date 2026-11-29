@@ -125,16 +125,6 @@ class StagedFiles:
         )
 
 
-class RealDisposableSide:
-    def __init__(self, files, operation, held):
-        self.files = files
-        self.operation = operation
-        self.held = held
-
-    def select_candidate(self):
-        self.files.publish_held(self.operation, self.held)
-
-
     def prepare_normal(self, op: str, ready_sha256: str, original_sha256: str):
         assert op == "original-owner-test-1"
         assert ready_sha256 == sha(b"ready-native-receipt")
@@ -148,6 +138,18 @@ class RealDisposableSide:
             receipt_sha256=sha(b"normal-native-receipt"),
             disk="READY_ACTIVE_NORMAL_PENDING",
         )
+
+
+class RealDisposableSide:
+    def __init__(self, files, operation, held):
+        self.files = files
+        self.operation = operation
+        self.held = held
+
+    def select_candidate(self):
+        self.files.publish_held(self.operation, self.held)
+
+
 
 def host(tmp_path, *, authority=None, files=None, sample=None):
     binding = owner_binding()

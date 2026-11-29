@@ -79,7 +79,7 @@ class OriginalOwnerUserSystemd:
             raise NativeManagerUnproved("original service owner UID mismatch")
 
     def _properties(self) -> dict[str, str]:
-        result = self._backend._run(  # noqa: SLF001 - existing fixed user-systemd backend
+        result = self._backend._run(
             ["show", self._unit, *[f"--property={p}" for p in _PROPS], "--no-page"]
         )
         values: dict[str, str] = {}
@@ -246,4 +246,4 @@ class OriginalOwnerUserSystemd:
 
     def reload_manager(self) -> None:
         self._owner()
-        self._backend._run(["daemon-reload"])  # noqa: SLF001 - existing fixed backend
+        self._backend._run(["daemon-reload"])

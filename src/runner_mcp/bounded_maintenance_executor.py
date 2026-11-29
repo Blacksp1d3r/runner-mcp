@@ -1017,6 +1017,27 @@ class BoundedMaintenanceExecutor:
         # Only the prebound AF227 native post-P CAS may replace the selector.
         # The generic pre-P cancel/recover operation cannot handle this state.
         mutate(self._host.recover_published_normal)
+        # C3 is first a FILE-only Original restoration. Prove the exact
+        # original disk selector/receipt twice while the loaded manager still
+        # reflects maintenance; a silent or partial native CAS must never
+        # trigger the next, separately guarded daemon-reload.
+        expected_original_disk = replace(
+            before_policy, observation=replace(
+                before,
+                selector_digest=binding.original.selector_digest,
+                custody=CustodyProof(CustodyState.ORIGINAL, binding.receipt_digest),
+            ),
+        )
+        disk = self._host.observe_policy()
+        disk_readback = self._host.observe_policy()
+        if (
+            not _policy_sample(disk)
+            or not _policy_sample(disk_readback)
+            or disk != expected_original_disk
+            or disk_readback != expected_original_disk
+            or self._host.generation_absent(ready) is not True
+        ):
+            return Outcome("HOLD", "recovery-original-disk-unproved", True)
         mutate(self._host.reload_manager)
         stopped_original = self._host.observe()
         if (

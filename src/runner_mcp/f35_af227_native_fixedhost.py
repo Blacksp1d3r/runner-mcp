@@ -213,6 +213,10 @@ class AF227SideFactory(Protocol):
 class AuthenticatedC3PhaseAuthority(FabricPhaseAuthority, Protocol):
     def current_c3_phase_receipt(self, request: Request) -> str: ...
 
+    def observed_phase_receipt(self, request: Request) -> str:
+        """F35's exact durable *last observed* reservation journal SHA."""
+        ...
+
 
 def bind_existing_af227_file_side(
     *, files: AF227NativeFiles, reader: object,
@@ -364,6 +368,41 @@ class AF227OwnerFixedHost(FixedHost):
     def executor_authority(self) -> GuardedAF227PhaseAuthority:
         """Pass this wrapper as authority= to the UNMODIFIED executor."""
         return GuardedAF227PhaseAuthority(self._f35, self)
+
+    def observed_phase_receipt(self, request: Request, outcome: Outcome) -> str:
+        """Fetch ONLY the genuine F35 last OBSERVED journal record SHA.
+
+        Call immediately after the admitted Held/Ready/P executor phase
+        returns, BEFORE the next reservation or a one-way promotion rebind.
+        This is distinct from the AF227 native pending-file receipt. The
+        original F35 owner independently validates its own pinned journal,
+        current SQL claim, original actor/exclusions and exact request.
+        """
+        if (
+            type(request) is not Request
+            or request.binding != self._binding
+            or request.phase not in (
+                Phase.START_CANDIDATE,
+                Phase.START_READY_CANDIDATE,
+                Phase.PUBLISH_NORMAL_POLICY,
+            )
+            or type(outcome) is not Outcome
+            or outcome.state != "OBSERVED"
+            or outcome.reason != "phase-postcondition-proved"
+            or outcome.attempted is not True
+            or type(outcome.after) is not Observation
+        ):
+            raise NativeManagerUnproved("authenticated observed F35 phase unavailable")
+        first, second = self.observe(), self.observe()
+        if first != outcome.after or second != first:
+            raise NativeManagerUnproved("F35 phase outcome differs from native readback")
+        receipt = self._f35.observed_phase_receipt(request)
+        if not _sha(receipt) or receipt in (
+            self._binding.receipt_digest,
+            self._held_sha, self._ready_sha, self._normal_sha,
+        ):
+            raise NativeManagerUnproved("F35 durable owner phase receipt unproved")
+        return receipt
 
     def _phase(self, *allowed: Phase) -> Request:
         active = _RUNNING_NATIVE.get()

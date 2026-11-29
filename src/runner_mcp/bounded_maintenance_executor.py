@@ -1227,9 +1227,10 @@ class BoundedMaintenanceExecutor:
                                 or disk.need_daemon_reload is not True
                                 or self._host.generation_absent(request.retired) is not True
                             ):
-                                return Outcome(
+                                receipt = Outcome(
                                     "HOLD", "pre-reload-native-selector-unproved", True,
                                 )
+                                return receipt
                             mutate(self._host.reload_manager)
                         current = self._host.observe()
                         if (

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from test_af227_publication_confirmation import P_RECEIPT, P_SAMPLE
+from test_af227_publication_confirmation import P_SAMPLE
 from test_native_normal_policy_phases import N_PLAN, OnceAuthority
 from test_normal_policy_evidence import BINDING, HELD, OLD, PROFILE, READY, READY_REQUEST
 

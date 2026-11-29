@@ -170,14 +170,25 @@ class AF227LoadedOwnerReader(Protocol):
         ...
 
 
-class AF227LegacyOriginalReader(Protocol):
-    def inspect_legacy_original(self, generation: Generation) -> object:
-        """Return AF227's EXACT typed owner process/installed RECORD evidence.
+@dataclass(frozen=True, slots=True)
+class AF227LegacyOriginalObservation:
+    """An authenticated OLD Original executable/wheel RECORD, NOT loaded code.
 
-        The concrete result class belongs to the already existing AF227
-        loaded-owner module and is only imported when Original is selected.
-        It does NOT attest historical imported Python code objects.
-        """
+    The owner-local producer must independently pin the original immutable
+    wheel and every installed source/RECORD, the actual process executable,
+    argv, boot/PID/startticks and owner, and the original healthy listener.
+    Unlike the new candidate, old Original has no in-process code headers.
+    """
+
+    generation: Generation
+    installed_wheel_sha256: str
+    readiness: str
+    evidence_scope: str  # exactly legacy-original-process-wheel-record/v1
+
+
+class AF227LegacyOriginalReader(Protocol):
+    def inspect_original(self, generation: Generation) -> AF227LegacyOriginalObservation:
+        """Read-only, owner-authenticated immutable Original process/RECORD."""
         ...
 
 
@@ -363,7 +374,7 @@ class AF227OwnerFixedHost(FixedHost):
             or not callable(getattr(custody, "inspect_state", None))
             or not callable(getattr(loaded, "inspect_loaded", None))
             or (legacy_original is not None
-                and not callable(getattr(legacy_original, "inspect_legacy_original", None)))
+                and not callable(getattr(legacy_original, "inspect_original", None)))
         ):
             raise ValueError("original fixed host owner binding unavailable")
         self._binding = binding
@@ -513,33 +524,23 @@ class AF227OwnerFixedHost(FixedHost):
                 # Only the retained Original may be admitted without newer
                 # in-process identity headers. This is NOT a loaded-code claim.
                 # Never route Held/Ready/Normal through this compatibility port.
-                try:
-                    from aifordable_api.af227_loaded_owner import (
-                        AF227LegacyOriginalObservation,
-                    )
-                except ImportError as exc:
-                    raise NativeManagerUnproved(
-                        "AF227 legacy Original owner source unavailable"
-                    ) from exc
-                original = self._legacy_original.inspect_legacy_original(
-                    manager.generation,
-                )
+                original = self._legacy_original.inspect_original(manager.generation)
                 if (
                     type(original) is not AF227LegacyOriginalObservation
                     or original.generation != manager.generation
-                    or original.artifact_digest
+                    or original.installed_wheel_sha256
                     != self._binding.original.artifact_digest
-                    or not _sha(original.artifact_digest)
+                    or not _sha(original.installed_wheel_sha256)
                     or original.readiness != "ready"
-                    or original.evidence_kind
-                    != "legacy-original-disk-and-process/v1"
+                    or original.evidence_scope
+                    != "legacy-original-process-wheel-record/v1"
                     or self._manager.observe() != manager
                     or self._disk() != disk
                 ):
                     raise NativeManagerUnproved(
                         "legacy Original process/installed RECORD unproved"
                     )
-                artifact = original.artifact_digest
+                artifact = original.installed_wheel_sha256
                 readiness = "ready"
             else:
                 # New candidates ALWAYS require actual imported code/origin

@@ -200,12 +200,9 @@ The installed historical Original API cannot serve the four post-#1064
 `x-af227-*` headers. An explicit, optional `AF227LegacyOriginalReader` is
 accepted **only** if the independently authenticated AF227 native selector and
 retained custody say `original`. It must return an
-the **existing AF227 module's** `AF227LegacyOriginalObservation` with
-exact original owner boot/PID/startticks, the independently pinned immutable
-Original wheel `artifact_digest`, `ready` liveness, and
-`legacy-original-disk-and-process/v1` evidence kind. The existing method
-is `inspect_legacy_original(actual Generation)`, without a second type or
-conversion adapter in Runner-MCP.
+`AF227LegacyOriginalObservation` with exact original owner boot/PID/startticks,
+the already separately pinned immutable Original wheel SHA256, `ready`
+liveness, and `legacy-original-process-wheel-record/v1` evidence scope.
 The private AF227 producer must attest the old executable, argv/interpreter,
 actual process owner, installed wheel/RECORD and source bytes, and owner-only
 loopback health. The existing FixedHost repeats manager and native custody

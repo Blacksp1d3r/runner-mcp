@@ -322,3 +322,117 @@ def test_failed_atomic_credential_write_removes_temporary_file(
     assert environment == {}
     assert "sensitive-private-path" not in str(failure.value)
     assert token not in str(failure.value)
+
+
+
+def test_first_iit_source_activation_selects_only_fixed_aifordable(
+    monkeypatch, tmp_path,
+):
+    config_dir, token = configure(monkeypatch, tmp_path)
+    environment = {}
+    actor = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(),
+        environment=environment,
+        config_dir=config_dir,
+        github_token=token,
+    )
+    first = actor.activate(first_iit_source_only=True)
+    private = config_dir / "repository-mirrors" / "managed-repositories.v1.json"
+    before = private.read_bytes()
+    repeated = actor.activate(first_iit_source_only=True)
+
+    assert first["activated"] is True
+    assert first["reconcileTriggered"] is False
+    assert repeated["activated"] is True
+    assert private.read_bytes() == before
+    assert json.loads(before)["repositories"] == [{
+        "provider": "github",
+        "repository": "Blacksp1d3r/AIfordable",
+        "defaultBranch": "main",
+        "backupPolicy": "source.standard",
+        "restorePolicy": "source.standard",
+    }]
+    assert token not in before.decode("utf-8")
+    assert environment["RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE"] == str(private)
+
+
+def test_first_iit_source_denies_existing_full_set_without_writes(
+    monkeypatch, tmp_path,
+):
+    config_dir, token = configure(monkeypatch, tmp_path)
+    environment = {"PRESERVED": "yes"}
+    actor = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(),
+        environment=environment,
+        config_dir=config_dir,
+        github_token=token,
+    )
+    actor.activate()
+    private = config_dir / "repository-mirrors"
+    desired = private / "managed-repositories.v1.json"
+    env = config_dir / "runner-mcp.env"
+    full_desired = desired.read_bytes()
+    previous_env = env.read_bytes()
+    previous_credentials = (private / "gitconfig").read_bytes()
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="mirror-activation-existing-scope-conflict",
+    ):
+        actor.activate(first_iit_source_only=True)
+
+    assert json.loads(desired.read_text(encoding="utf-8"))["repositories"]
+    assert len(json.loads(desired.read_text(encoding="utf-8"))["repositories"]) == 11
+    assert desired.read_bytes() == full_desired
+    assert env.read_bytes() == previous_env
+    assert (private / "gitconfig").read_bytes() == previous_credentials
+    assert environment["PRESERVED"] == "yes"
+
+
+@pytest.mark.parametrize("invalid", [None, 1, "true", [], {}])
+def test_first_iit_activation_rejects_non_boolean_scope(
+    monkeypatch, tmp_path, invalid,
+):
+    config_dir, token = configure(monkeypatch, tmp_path)
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="mirror-activation-scope-invalid",
+    ):
+        subject.FabricRepositoryMirrorActivator(
+            safety=Safety(),
+            environment={},
+            config_dir=config_dir,
+            github_token=token,
+        ).activate(first_iit_source_only=invalid)
+    assert not (config_dir / "repository-mirrors").exists()
+
+
+def test_first_iit_source_denies_implicit_full_set_expansion(
+    monkeypatch, tmp_path,
+):
+    config_dir, token = configure(monkeypatch, tmp_path)
+    environment = {"PRESERVED": "yes"}
+    actor = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(),
+        environment=environment,
+        config_dir=config_dir,
+        github_token=token,
+    )
+    actor.activate(first_iit_source_only=True)
+    private = config_dir / "repository-mirrors"
+    desired = private / "managed-repositories.v1.json"
+    previous_state = desired.read_bytes()
+    previous_credential = (private / "gitconfig").read_bytes()
+    previous_env = (config_dir / "runner-mcp.env").read_bytes()
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="mirror-activation-existing-scope-conflict",
+    ):
+        actor.activate()
+
+    assert desired.read_bytes() == previous_state
+    assert len(json.loads(desired.read_text(encoding="utf-8"))["repositories"]) == 1
+    assert (private / "gitconfig").read_bytes() == previous_credential
+    assert (config_dir / "runner-mcp.env").read_bytes() == previous_env
+    assert environment["PRESERVED"] == "yes"

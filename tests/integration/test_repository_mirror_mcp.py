@@ -94,8 +94,8 @@ def test_repository_mirror_tools_are_zero_argument_and_bounded(
             assert "config_dir" in kwargs
             assert "github_token" in kwargs
 
-        def activate(self):
-            calls.append("activate")
+        def activate(self, *, first_iit_source_only: bool = False):
+            calls.append("activate-iit" if first_iit_source_only else "activate")
             return {
                 "schemaVersion": "runner-mcp/fabric-repository-mirror-activation/v1",
                 "activated": True,
@@ -197,6 +197,21 @@ def test_repository_mirror_tools_are_zero_argument_and_bounded(
         assert activation_payload["activated"] is True
         assert activation_payload["reconcileTriggered"] is False
 
+        first_iit = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 44,
+                "method": "tools/call",
+                "params": {
+                    "name": "fabric_repository_mirrors_activate",
+                    "arguments": {"first_iit_source_only": True},
+                },
+            },
+        )
+        assert _tool_json(first_iit)["activated"] is True
+
         preflight = client.post(
             "/mcp",
             headers=headers,
@@ -242,7 +257,7 @@ def test_repository_mirror_tools_are_zero_argument_and_bounded(
         )
         assert _event(rejected)["result"]["isError"] is True
 
-    assert calls == ["readiness", "activate", "preflight", "reconcile"]
+    assert calls == ["readiness", "activate", "activate-iit", "preflight", "reconcile"]
     audit = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
     assert "fabric_repository_mirrors_activation_readiness" in audit
     assert "fabric_repository_mirrors_activate" in audit

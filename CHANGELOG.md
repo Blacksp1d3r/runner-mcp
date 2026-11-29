@@ -1,3 +1,18 @@
+## 0.1.225 — #341 separate legacy Original process/RECORD witness from new loaded-code proof (SOURCE ONLY)
+
+- Allow one explicitly injected, independently verified legacy Original
+  process+immutable installed wheel/RECORD reader in existing AF227OwnerFixedHost.
+  Only authenticated native Original custody/selector and exact owner generation
+  may use this distinctly typed weaker observation; its digest is an INSTALLED
+  wheel digest and does NOT attest imported Python code objects.
+- Preserve strict AF227 in-process code/origin/RECORD reader for every new
+  Held/Ready/Normal candidate, with no fallback for missing identity headers.
+  Reject altered Original generation/wheel/role/readiness, manager drift and
+  native custody changes; no second updater or phase authority.
+- The concrete legacy witness producer still belongs to AF227 #227 and must
+  prove the actual owner/proc/executable/immutable wheel with its read-only
+  checks. No original API/SQL/MCP process or database changed or installed.
+
 ## 0.1.224 — #431 byte-exact rollback of failed F34 private activation (SOURCE ONLY)
 
 - Preserve F34 desired-state, private Git credential and EnvFile byte preimages before the first activation write. On caught partial-write errors, restore only attempted private files in reverse order and remove a newly created empty activation directory. If rollback fails, return a bounded error rather than claim activation.

@@ -192,3 +192,28 @@ cross-repo run requires an already authorized private disposable Linux
 execution environment with all three exact source revisions and a genuine
 F35 authenticated per-phase issuer/receipt. The original process and API
 remain unchanged until those proofs and existing #943 rollback succeed.
+
+
+### Original API without new in-process identity headers (source-only compatibility)
+
+The installed historical Original API cannot serve the four post-#1064
+`x-af227-*` headers. An explicit, optional `AF227LegacyOriginalReader` is
+accepted **only** if the independently authenticated AF227 native selector and
+retained custody say `original`. It must return an
+`AF227LegacyOriginalObservation` with exact original owner boot/PID/startticks,
+the already separately pinned immutable Original wheel SHA256, `ready`
+liveness, and `legacy-original-process-wheel-record/v1` evidence scope.
+The private AF227 producer must attest the old executable, argv/interpreter,
+actual process owner, installed wheel/RECORD and source bytes, and owner-only
+loopback health. The existing FixedHost repeats manager and native custody
+readbacks around that evidence. The resulting artifact digest means
+**installed pinned wheel**, not independently witnessed imported Python code.
+
+This weaker path is never used for `held`, `ready`, or `normal`, even if
+their headers are absent. For new candidates `inspect_loaded` must still
+prove actual process generation, imported-code and module-origin digests,
+wheel/RECORD and health. The legacy reader is not a privilege, F35
+reservation, phase receipt or installation permit; missing independent owner
+proof refuses the original phase. Genuine original release and candidate
+binding, SQL exclusion/result/ACK, and physical rollback remain separately
+owned. No implicit retry, service change or novel updater.

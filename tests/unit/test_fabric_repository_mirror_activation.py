@@ -436,3 +436,50 @@ def test_first_iit_source_denies_implicit_full_set_expansion(
     assert (private / "gitconfig").read_bytes() == previous_credential
     assert (config_dir / "runner-mcp.env").read_bytes() == previous_env
     assert environment["PRESERVED"] == "yes"
+
+@pytest.mark.parametrize(
+    "unexpected",
+    [
+        "{}\n",
+        json.dumps(
+            {
+                "schemaVersion": subject._DESIRED_STATE["schemaVersion"],
+                "repositories": subject._DESIRED_STATE["repositories"][:-1],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ) + "\n",
+    ],
+    ids=["unrecognized-json", "ten-repositories"],
+)
+def test_full_activation_preserves_unknown_existing_scope_before_writes(
+    monkeypatch, tmp_path, unexpected,
+):
+    """Een afwijkende bestaande set mag niet stilzwijgend elf repo's worden."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    private_dir = config_dir / "repository-mirrors"
+    private_dir.mkdir(mode=0o700)
+    desired = private_dir / "managed-repositories.v1.json"
+    desired.write_text(unexpected, encoding="utf-8")
+    desired.chmod(0o600)
+    env_file = config_dir / "runner-mcp.env"
+    prior_env = env_file.read_bytes()
+    prior_desired = desired.read_bytes()
+    environment = {"PRESERVED": "yes"}
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="mirror-activation-existing-scope-conflict",
+    ):
+        subject.FabricRepositoryMirrorActivator(
+            safety=Safety(),
+            environment=environment,
+            config_dir=config_dir,
+            github_token=token,
+        ).activate()
+
+    assert desired.read_bytes() == prior_desired
+    assert env_file.read_bytes() == prior_env
+    assert not (private_dir / "gitconfig").exists()
+    assert environment == {"PRESERVED": "yes"}

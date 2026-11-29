@@ -15,11 +15,10 @@ import hashlib
 import http.client
 import json
 import os
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 
@@ -507,10 +506,13 @@ def test_actual_disposable_owner_native_recovery(actual_owner, recover_after_p):
     sample = host.observe()
     assert sample.state == "active" and sample.listener == "owned"
     assert sample.artifact_digest == binding.original.artifact_digest
-    with http.client.HTTPConnection("127.0.0.1", PORT, timeout=2) as conn:
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=2)
+    try:
         conn.request("GET", "/healthz")
-        response=conn.getresponse()
-        assert response.status==200 and response.read()==b'{"status":"ok"}'
+        response = conn.getresponse()
+        assert response.status == 200 and response.read() == b'{"status":"ok"}'
+    finally:
+        conn.close()
     ref = authority.publish_terminal_result()
     authority.acknowledge_and_release(binding.fence, ref)
     assert relay.acknowledged is True

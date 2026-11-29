@@ -110,6 +110,34 @@ class AuthenticatedC3PhaseAuthority(FabricPhaseAuthority, Protocol):
     def current_c3_phase_receipt(self, request: Request) -> str: ...
 
 
+def bind_existing_af227_file_effects(
+    *, files: AF227NativeFiles, operation: str,
+    ready_receipt_sha256: str, normal_receipt_sha256: str,
+    original_recovery_sha256: str, current_c3_phase_receipt: Callable[[], str],
+) -> NativeFileEffects:
+    """Use the actual AF227 V3 classes, loaded only by the private owner.
+
+    This lazy import never vendors, rewrites, mimics, or mutates AF227 code.
+    Runner-MCP remains installable without the AIfordable API package.
+    """
+    try:
+        from aifordable_api.af227_e8_native_files import (
+            E8FixedHostFileEffects, E8NativeFiles, E8OwnerFixedHostBinding,
+        )
+    except ImportError as exc:
+        raise NativeManagerUnproved("original AF227 native actor unavailable") from exc
+    if type(files) is not E8NativeFiles:
+        raise NativeManagerUnproved("AF227 original actor type mismatch")
+    binding = E8OwnerFixedHostBinding(
+        operation=operation, ready_receipt_sha256=ready_receipt_sha256,
+        normal_receipt_sha256=normal_receipt_sha256,
+        original_recovery_sha256=original_recovery_sha256,
+    )
+    return E8FixedHostFileEffects(
+        files, binding, current_c3_phase_receipt=current_c3_phase_receipt,
+    )
+
+
 @dataclass(slots=True)
 class _GuardedEffect:
     request: Request
@@ -186,7 +214,7 @@ class AF227OwnerFixedHost(FixedHost):
         loaded: AF227LoadedOwnerReader,
         normal_profile: NormalPolicyProfile,
         authority: AuthenticatedC3PhaseAuthority,
-        effects_factory: AF227EffectsFactory,
+        effects_factory: AF227EffectsFactory = bind_existing_af227_file_effects,
     ):
         if (
             type(binding) is not Binding

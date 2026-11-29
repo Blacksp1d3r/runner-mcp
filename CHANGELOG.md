@@ -1,3 +1,9 @@
+## 0.1.224 — #431 byte-exact rollback of failed F34 private activation (SOURCE ONLY)
+
+- Preserve F34 desired-state, private Git credential and EnvFile byte preimages before the first activation write. On caught partial-write errors, restore only attempted private files in reverse order and remove a newly created empty activation directory. If rollback fails, return a bounded error rather than claim activation.
+- Keep one-AIfordable opt-in and existing eleven-repo default, with no implicit scope expansion, new service or mirror reconcile. Abrupt process termination cannot be a multi-file atomic rollback; an exact-scope retry remains available.
+- Tests inject credential/EnvFile failures, verify preexisting credential/CRLF EnvFile byte preservation after postwrite failure, and simulate a hard interruption plus retry. Source-only; CI and original-host storage admission separate.
+
 ## 0.1.223 — #341 C3 native systemd implicit re-load (SOURCE ONLY)
 
 - Correct the original-owner post-P C3 readback for the demonstrated Linux user-systemd case in which Native Original CAS implicitly loads the retained original unit. Require exact prebound maintenance policy, Restart=no, original custody and selector, absent PID/cgroup/port, unchanged restart counter, no pending jobs and stable double-readback before guarded manager reload and start. Retain HOLD on every other state; no new phase authority, updater or dependency.

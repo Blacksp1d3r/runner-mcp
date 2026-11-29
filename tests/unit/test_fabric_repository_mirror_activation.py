@@ -270,8 +270,7 @@ def test_interrupted_activation_can_retry_with_previous_env_untouched(
         activator.activate()
 
     private_dir = config_dir / "repository-mirrors"
-    assert (private_dir / "managed-repositories.v1.json").is_file()
-    assert (private_dir / "gitconfig").exists() is (failure_phase == "envfile")
+    assert not private_dir.exists()
     assert (config_dir / "runner-mcp.env").read_bytes() == original_env
     assert environment == {"PRESERVED": "yes"}
 
@@ -287,6 +286,85 @@ def test_interrupted_activation_can_retry_with_previous_env_untouched(
     assert environment["PRESERVED"] == "yes"
     assert "RUNNER_FABRIC_REPOSITORY_MIRROR_GIT_CONFIG" in environment
     assert "RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE" in environment
+
+
+
+def test_failed_reactivation_restores_original_private_bytes(monkeypatch, tmp_path):
+    """An interrupted token refresh preserves the previous credential and EnvFile."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    actor = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(), environment={}, config_dir=config_dir, github_token=token,
+    )
+    actor.activate(first_iit_source_only=True)
+    private_dir = config_dir / "repository-mirrors"
+    env_file = config_dir / "runner-mcp.env"
+    # Include CRLF preimage to check rollback is byte-exact.
+    env_file.write_bytes(env_file.read_bytes().replace(b"\n", b"\r\n"))
+    originals = {
+        path: path.read_bytes()
+        for path in (
+            private_dir / "managed-repositories.v1.json",
+            private_dir / "gitconfig",
+            env_file,
+        )
+    }
+    other_token = "ghp_" + "y" * 40
+    new_env = {"PRESERVED": "yes"}
+    refreshed = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(), environment=new_env, config_dir=config_dir,
+        github_token=other_token,
+    )
+    original_merge = subject._merge_private_env
+
+    def fail_after_env_write(path, updates):
+        original_merge(path, updates)
+        raise subject.FabricRepositoryMirrorActivationError(
+            "synthetic-postwrite-interruption"
+        )
+
+    monkeypatch.setattr(subject, "_merge_private_env", fail_after_env_write)
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="synthetic-postwrite-interruption",
+    ):
+        refreshed.activate(first_iit_source_only=True)
+
+    assert all(path.read_bytes() == prior for path, prior in originals.items())
+    assert other_token not in (private_dir / "gitconfig").read_text(encoding="utf-8")
+    assert new_env == {"PRESERVED": "yes"}
+    monkeypatch.setattr(subject, "_merge_private_env", original_merge)
+    assert refreshed.activate(first_iit_source_only=True)["activated"] is True
+
+
+def test_hard_interruption_remains_retryable_without_atomicity(
+    monkeypatch, tmp_path,
+):
+    """An unhandled hard stop can leave staging; a fixed-scope retry repairs it."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    actor = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(), environment={}, config_dir=config_dir, github_token=token,
+    )
+    original_write = subject._write_private_exact
+
+    def hard_interrupt(path, content):
+        if path.name == "gitconfig":
+            raise KeyboardInterrupt()
+        return original_write(path, content)
+
+    monkeypatch.setattr(subject, "_write_private_exact", hard_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        actor.activate(first_iit_source_only=True)
+
+    private_dir = config_dir / "repository-mirrors"
+    desired_file = private_dir / "managed-repositories.v1.json"
+    assert desired_file.is_file()
+    assert not (private_dir / "gitconfig").exists()
+    assert b"RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE" not in (
+        config_dir / "runner-mcp.env"
+    ).read_bytes()
+    monkeypatch.setattr(subject, "_write_private_exact", original_write)
+    assert actor.activate(first_iit_source_only=True)["activated"] is True
+    assert len(json.loads(desired_file.read_text())["repositories"]) == 1
 
 
 def test_failed_atomic_credential_write_removes_temporary_file(

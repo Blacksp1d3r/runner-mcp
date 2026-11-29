@@ -389,11 +389,82 @@ def _preflight_real_venv_pip() -> None:
         raise LocalBootstrapError("venv_prerequisite_probe_unavailable") from exc
 
 
+def _stage_onboarding_advisory(
+    executable: Path, *, home: Path, environment: dict[str, str],
+    source_commit: str, runner: Callable[..., subprocess.CompletedProcess[bytes]],
+) -> dict[str, object]:
+    """Reuse the staged CLI's existing read-only configuration check.
+
+    This optional closeout is local guidance, not an authorization receipt.
+    It must never alter the canonical v1 stage marker or run setup itself.
+    """
+    import pwd
+
+    uid = os.geteuid()
+    try:
+        owner = pwd.getpwuid(uid).pw_name
+    except (KeyError, OSError):
+        owner = None
+    advisory: dict[str, object] = {
+        "operator_uid": uid,
+        "operator_user": owner,
+        "stage_source_commit": source_commit,
+        "base_config_scope": "default_owner_home",
+        "base_config": "UNKNOWN",
+        "relay_configuration": "UNKNOWN",
+        "next_action": "REVIEW_EXISTING_CONFIGURATION",
+        "setup_performed": False,
+        "activation_authorized": False,
+        "original_client_ack": False,
+    }
+    # Never substitute the default directory for a user's explicit config.
+    # Do not echo or open the supplied path here.
+    if os.environ.get("RUNNER_MCP_CONFIG_DIR", "").strip():
+        advisory["base_config_scope"] = "explicit_override_not_inspected"
+        return advisory
+
+    probe_environment = dict(environment, HOME=str(home))
+    try:
+        result = runner(
+            [str(executable), "--config-dir", str(home / ".config" / "runner-mcp"),
+             "agent-bus", "status"],
+            cwd="/", env=probe_environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=15, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return advisory
+    # Accept only the exact existing CLI outputs, never forward raw text.
+    # A failed or older CLI, partial/unsafe config or unfamiliar output remains
+    # UNKNOWN, not permission to overwrite or initialize anything.
+    if result.returncode != 0 or type(result.stdout) is not bytes:
+        return advisory
+    if result.stdout == (
+        b"base_config_not_initialized\n"
+        b"Next: run runner-mcp setup locally with an approved real project.\n"
+    ):
+        advisory.update(
+            base_config="NOT_INITIALIZED",
+            relay_configuration="NOT_CONFIGURED",
+            next_action="OWNER_LOCAL_SETUP_WITH_APPROVED_REAL_PROJECT",
+        )
+    elif result.stdout in (b"not configured\n", b"configured\n"):
+        advisory.update(
+            base_config="INITIALIZED",
+            relay_configuration=(
+                "CONFIGURED" if result.stdout == b"configured\n" else "NOT_CONFIGURED"
+            ),
+            next_action="REVIEW_EXISTING_CONFIGURATION",
+        )
+    return advisory
+
+
 def stage_local_runner_mcp(
     manifest_path: Path, source_root: Path, *, accept_digest: str,
     home: Path | None = None, machine_digest: str | None = None,
     runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     wheelhouse: Path | None = None,
+    with_onboarding_status: bool = False,
 ) -> dict[str, object]:
     """Stage via the EXISTING installer; no service or control-plane activation."""
     if type(accept_digest) is not str or _HEX64.fullmatch(accept_digest) is None:
@@ -502,6 +573,20 @@ def stage_local_runner_mcp(
         except BaseException:
             marker.unlink(missing_ok=True)
             raise
+        if with_onboarding_status:
+            # Only after the existing immutable success marker is persisted.
+            # A config observation is advisory and is not part of stage custody.
+            return {
+                "schema_version": "runner-mcp/local-host-stage-closeout/v1",
+                "stage_result": state,
+                "onboarding": _stage_onboarding_advisory(
+                    executable,
+                    home=Path.home() if home is None else home,
+                    environment=environment,
+                    source_commit=plan.source_commit,
+                    runner=runner,
+                ),
+            }
         return state
     except LocalBootstrapError:
         # Do not remove or retry an incomplete stage; retain it for diagnosis.
@@ -619,6 +704,10 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--wheelhouse", type=Path)
         if name == "stage":
             command.add_argument("--accept-plan", required=True)
+            command.add_argument(
+                "--with-onboarding-status", action="store_true",
+                help="Include local read-only setup guidance in a separate closeout envelope",
+            )
     args = parser.parse_args(argv)
     try:
         if args.action == "identity":
@@ -634,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
             state = stage_local_runner_mcp(
                 args.manifest, args.source, accept_digest=args.accept_plan,
                 wheelhouse=args.wheelhouse,
+                with_onboarding_status=args.with_onboarding_status,
             )
             print(json.dumps(state, sort_keys=True))
         return 0

@@ -170,6 +170,28 @@ class AF227LoadedOwnerReader(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class AF227LegacyOriginalObservation:
+    """An authenticated OLD Original executable/wheel RECORD, NOT loaded code.
+
+    The owner-local producer must independently pin the original immutable
+    wheel and every installed source/RECORD, the actual process executable,
+    argv, boot/PID/startticks and owner, and the original healthy listener.
+    Unlike the new candidate, old Original has no in-process code headers.
+    """
+
+    generation: Generation
+    installed_wheel_sha256: str
+    readiness: str
+    evidence_scope: str  # exactly legacy-original-process-wheel-record/v1
+
+
+class AF227LegacyOriginalReader(Protocol):
+    def inspect_original(self, generation: Generation) -> AF227LegacyOriginalObservation:
+        """Read-only, owner-authenticated immutable Original process/RECORD."""
+        ...
+
+
 class AF227NativeFiles(Protocol):
     """Existing AF227 E8NativeFiles methods; no copied implementation here."""
 
@@ -342,6 +364,7 @@ class AF227OwnerFixedHost(FixedHost):
         normal_profile: NormalPolicyProfile | None,
         authority: AuthenticatedC3PhaseAuthority,
         side_factory: AF227SideFactory = bind_existing_af227_file_side,
+        legacy_original: AF227LegacyOriginalReader | None = None,
     ):
         if (
             type(binding) is not Binding
@@ -350,6 +373,8 @@ class AF227OwnerFixedHost(FixedHost):
             or not callable(side_factory)
             or not callable(getattr(custody, "inspect_state", None))
             or not callable(getattr(loaded, "inspect_loaded", None))
+            or (legacy_original is not None
+                and not callable(getattr(legacy_original, "inspect_original", None)))
         ):
             raise ValueError("original fixed host owner binding unavailable")
         self._binding = binding
@@ -357,6 +382,7 @@ class AF227OwnerFixedHost(FixedHost):
         self._files = files
         self._custody = custody
         self._loaded = loaded
+        self._legacy_original = legacy_original
         self._normal_profile = normal_profile
         self._f35 = authority
         self._side_factory = side_factory
@@ -494,16 +520,41 @@ class AF227OwnerFixedHost(FixedHost):
         if manager.state == "active":
             if type(manager.generation) is not Generation:
                 raise NativeManagerUnproved("active process generation missing")
-            actual = self._loaded.inspect_loaded(manager.generation)
-            if (
-                type(actual) is not AF227LoadedOwnerObservation
-                or actual.generation != manager.generation
-                or not _sha(actual.artifact_digest)
-                or actual.readiness not in ("held", "ready")
-            ):
-                raise NativeManagerUnproved("actual loaded e8 code not verified")
-            artifact = actual.artifact_digest
-            readiness = actual.readiness
+            if disk.profile == "original" and self._legacy_original is not None:
+                # Only the retained Original may be admitted without newer
+                # in-process identity headers. This is NOT a loaded-code claim.
+                # Never route Held/Ready/Normal through this compatibility port.
+                original = self._legacy_original.inspect_original(manager.generation)
+                if (
+                    type(original) is not AF227LegacyOriginalObservation
+                    or original.generation != manager.generation
+                    or original.installed_wheel_sha256
+                    != self._binding.original.artifact_digest
+                    or not _sha(original.installed_wheel_sha256)
+                    or original.readiness != "ready"
+                    or original.evidence_scope
+                    != "legacy-original-process-wheel-record/v1"
+                    or self._manager.observe() != manager
+                    or self._disk() != disk
+                ):
+                    raise NativeManagerUnproved(
+                        "legacy Original process/installed RECORD unproved"
+                    )
+                artifact = original.installed_wheel_sha256
+                readiness = "ready"
+            else:
+                # New candidates ALWAYS require actual imported code/origin
+                # measurement; missing headers never fall back to disk identity.
+                actual = self._loaded.inspect_loaded(manager.generation)
+                if (
+                    type(actual) is not AF227LoadedOwnerObservation
+                    or actual.generation != manager.generation
+                    or not _sha(actual.artifact_digest)
+                    or actual.readiness not in ("held", "ready")
+                ):
+                    raise NativeManagerUnproved("actual loaded e8 code not verified")
+                artifact = actual.artifact_digest
+                readiness = actual.readiness
         else:
             artifact = None
             readiness = "not-running"

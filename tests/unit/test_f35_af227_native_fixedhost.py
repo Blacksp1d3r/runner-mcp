@@ -28,13 +28,14 @@ from runner_mcp.bounded_maintenance_executor import (
     Request,
 )
 from runner_mcp.f35_af227_native_fixedhost import (
+    AF227LegacyOriginalObservation,
     AF227NativeDiskObservation,
     AF227OwnerFixedHost,
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
     bind_existing_af227_file_side,
 )
-from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd
+from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd, OwnerSystemdSample
 
 
 def sha(x: bytes) -> str:
@@ -550,3 +551,169 @@ def test_stale_and_wrong_role_cannot_read_f35_observed_receipt(
     )
     with pytest.raises(NativeManagerUnproved, match="authenticated observed F35"):
         instance.observed_phase_receipt(wrong_binding, outcome)
+
+
+
+# Legacy Original is a deliberately weaker, separately typed observation:
+# OS process + immutable installed wheel RECORD, NOT imported-code readback.
+# This fixture only tests FixedHost dispatch; the AF227 owner must provide
+# the genuine old Original source and process witness on the actual host.
+def _active_owner_sample(generation):
+    return OwnerSystemdSample(
+        boot=generation.boot, generation=generation, unit_loaded=True,
+        state="active", cgroup_empty=False, listener="owned",
+        pending_jobs=0, need_daemon_reload=False,
+        effective_restart="no", force_restart_empty=True,
+        restart_count=0,
+    )
+
+
+class LegacyOldOwner:
+    def __init__(self, result):
+        self.result = result
+        self.calls = 0
+
+    def inspect_original(self, generation):
+        self.calls += 1
+        return self.result
+
+
+def _legacy_observation(generation, binding):
+    return AF227LegacyOriginalObservation(
+        generation=generation,
+        installed_wheel_sha256=binding.original.artifact_digest,
+        readiness="ready",
+        evidence_scope="legacy-original-process-wheel-record/v1",
+    )
+
+
+def test_legacy_original_owner_recognized_without_new_headers(tmp_path):
+    instance, *_ = host(tmp_path)
+    binding = instance._binding
+    initial = binding.original_generation
+    instance._manager.observe = lambda: _active_owner_sample(initial)
+    legacy = LegacyOldOwner(_legacy_observation(initial, binding))
+    instance._legacy_original = legacy
+    # A fresh Original with no x-af227-* headers never calls LoadedReader;
+    # any Held/Ready/Normal profile still must use strict LoadedReader.
+    observed = instance.observe()
+    assert observed.generation == initial
+    assert observed.artifact_digest == binding.original.artifact_digest
+    assert observed.readiness == "ready" and observed.listener == "owned"
+    assert observed.custody == CustodyProof(
+        CustodyState.ORIGINAL, binding.receipt_digest,
+    )
+    # The exact bounded executor STOP_ORIGINAL preimage must now admit this
+    # pinned legacy Original, without treating the wheel as loaded code.
+    from runner_mcp.bounded_maintenance_executor import _active
+    assert _active(binding, observed, binding.original)
+    assert legacy.calls == 1
+
+
+def test_restored_legacy_original_requires_new_exact_process_generation(tmp_path):
+    instance, *_ = host(tmp_path)
+    binding = instance._binding
+    restored = Generation(binding.original_generation.boot, 24019, 91234)
+    assert restored != binding.original_generation
+    instance._manager.observe = lambda: _active_owner_sample(restored)
+    legacy = LegacyOldOwner(_legacy_observation(restored, binding))
+    instance._legacy_original = legacy
+    after = instance.observe()
+    assert after.generation == restored
+    from runner_mcp.bounded_maintenance_executor import _active
+    assert _active(binding, after, binding.original)
+    assert legacy.calls == 1
+
+
+@pytest.mark.parametrize("change", [
+    "wrong-generation", "wrong-wheel", "wrong-readiness", "wrong-scope", "wrong-type",
+])
+def test_legacy_original_rejects_incomplete_owner_evidence(tmp_path, change):
+    instance, *_ = host(tmp_path)
+    binding = instance._binding
+    gen = binding.original_generation
+    instance._manager.observe = lambda: _active_owner_sample(gen)
+    original = _legacy_observation(gen, binding)
+    bad = {
+        "wrong-generation": replace(original, generation=Generation(gen.boot, 24101, 100)),
+        "wrong-wheel": replace(original, installed_wheel_sha256=sha(b"foreign-wheel")),
+        "wrong-readiness": replace(original, readiness="held"),
+        "wrong-scope": replace(original, evidence_scope="loaded-code"),
+        "wrong-type": object(),
+    }[change]
+    instance._legacy_original = LegacyOldOwner(bad)
+    with pytest.raises(NativeManagerUnproved, match="legacy Original"):
+        instance.observe()
+
+
+def test_legacy_original_manager_rotation_refuses_claim(tmp_path):
+    instance, *_ = host(tmp_path)
+    binding = instance._binding
+    gen = binding.original_generation
+    newer = Generation(gen.boot, gen.pid + 10, gen.start_ticks + 100)
+    checks = iter((_active_owner_sample(gen), _active_owner_sample(newer)))
+    instance._manager.observe = lambda: next(checks)
+    instance._legacy_original = LegacyOldOwner(_legacy_observation(gen, binding))
+    with pytest.raises(NativeManagerUnproved, match="legacy Original"):
+        instance.observe()
+
+
+def test_legacy_original_disk_custody_drift_refused(tmp_path):
+    instance, *_ = host(tmp_path)
+    binding = instance._binding
+    gen = binding.original_generation
+    instance._manager.observe = lambda: _active_owner_sample(gen)
+    shifted = AF227NativeDiskObservation(
+        operation=binding.operation, profile="original",
+        selector_digest=binding.original.selector_digest,
+        custody=CustodyProof(CustodyState.ORIGINAL, sha(b"foreign-original-custody")),
+    )
+
+    class MutatingLegacy(LegacyOldOwner):
+        def inspect_original(self, generation):
+            instance._custody.sample = shifted
+            return super().inspect_original(generation)
+
+    instance._legacy_original = MutatingLegacy(_legacy_observation(gen, binding))
+    with pytest.raises(NativeManagerUnproved, match="custody digest"):
+        instance.observe()
+
+
+@pytest.mark.parametrize("profile", ["held", "ready", "normal"])
+def test_legacy_original_never_substitutes_for_candidate_loaded_code(tmp_path, profile):
+    instance, *_ = host(tmp_path)
+    binding = instance._binding
+    gen = Generation(binding.original_generation.boot, 24301, 4444)
+    instance._manager.observe = lambda: _active_owner_sample(gen)
+    expected = {
+        "held": (binding.candidate.selector_digest, binding.receipt_digest),
+        "ready": (
+            binding.promotion.ready.selector_digest, binding.promotion.receipt_digest,
+        ),
+        "normal": (
+            instance._normal_profile.release.selector_digest,
+            instance._normal_profile.custody_receipt_digest,
+        ),
+    }
+    selector, receipt = expected[profile]
+    instance._custody.sample = AF227NativeDiskObservation(
+        operation=binding.operation, profile=profile,
+        selector_digest=selector,
+        custody=CustodyProof(CustodyState.CANDIDATE, receipt),
+        held_receipt_sha256=sha(b"held-native-source"),
+    )
+    legacy = LegacyOldOwner(_legacy_observation(gen, binding))
+    instance._legacy_original = legacy
+    with pytest.raises(AssertionError, match="loaded process"):
+        instance.observe()
+    assert legacy.calls == 0
+
+
+def test_legacy_reader_is_opt_in_and_never_guessed(tmp_path):
+    instance, *_ = host(tmp_path)
+    instance._manager.observe = lambda: _active_owner_sample(
+        instance._binding.original_generation,
+    )
+    assert instance._legacy_original is None
+    with pytest.raises(AssertionError, match="loaded process"):
+        instance.observe()

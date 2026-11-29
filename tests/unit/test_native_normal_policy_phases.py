@@ -217,9 +217,11 @@ def test_c3_stop_after_p_does_not_start_or_recover_implicitly():
         ),
     )
     gate = OnceAuthority()
-    result = run(host, gate, replace(N_REQUEST, expected_before=host.observe()), N_PLAN)
-    assert result.state == "BLOCKED" and not result.attempted
-    assert host.calls == ["publish-normal"] and gate.calls == []
+    result = run(host, gate, N_REQUEST, N_PLAN)
+    assert result.state == "HOLD" and not result.attempted
+    assert result.reason == "post-publication-ready-generation-lost"
+    assert host.calls == ["publish-normal"]
+    assert gate.calls == [Phase.CONFIRM_NORMAL_POLICY]
 
 
 def test_lost_held_generation_fence_blocks_both_p_and_n():

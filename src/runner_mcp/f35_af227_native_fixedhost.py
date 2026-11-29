@@ -1,0 +1,713 @@
+# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | Programma: F35
+"""The concrete owner-local AF227 e8 FILE + native systemd FixedHost composition.
+
+No second updater or phase authority: the existing BoundedMaintenanceExecutor
+uses this FixedHost; the existing F35 authority owns the durable reservation.
+All effect methods require the *same live* F35 guard. AF227 alone authenticates
+current file/inode/custody receipts; no digest is guessed from profile equality.
+The module is inert unless explicitly assembled by the original private owner.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from typing import Protocol
+
+from .bounded_maintenance_executor import (
+    Binding,
+    CustodyProof,
+    CustodyState,
+    FabricPhaseAuthority,
+    FixedHost,
+    Generation,
+    NormalPolicyProfile,
+    Observation,
+    Outcome,
+    Phase,
+    PhaseGuard,
+    PolicySample,
+    Promotion,
+    Request,
+)
+from .f35_original_api_native_manager import (
+    NativeManagerUnproved,
+    OriginalOwnerUserSystemd,
+    OwnerSystemdSample,
+)
+
+_HEX = frozenset("0123456789abcdef")
+
+
+def _sha(value: object) -> bool:
+    return type(value) is str and len(value) == 64 and all(c in _HEX for c in value)
+
+
+@dataclass(frozen=True, slots=True)
+class AF227NativeDiskObservation:
+    """Already authenticated by AF227's *actual* owner disk/inode/receipt reader.
+
+    This record is not minted from selector equality by Runner-MCP. A native
+    producer must verify original unit bytes, source tree, active drop-in file
+    bytes+inode, retained receipts and recovery anchors for the exact operation.
+    """
+
+    operation: str
+    profile: str  # original | held | ready | normal
+    selector_digest: str
+    custody: CustodyProof
+    held_receipt_sha256: str | None = None
+    ready_receipt_sha256: str | None = None
+    normal_receipt_sha256: str | None = None
+
+
+class AF227NativeCustodyReader(Protocol):
+    def inspect_state(self, operation: str) -> AF227NativeDiskObservation:
+        """An AF227-authoritative, fresh read of native disk + retained custody."""
+        ...
+
+
+class AF227VerifiedCustodyAdapter:
+    """Bridge the *real* AF227 NativeCustody into the existing FixedHost shape.
+
+    NativeCustody.selector_digest is the ORIGINAL symlink ancestry, not the
+    active Held/Ready/Normal drop-in. The AF reader separately checks the
+    exact bytes, inode, hardlinks and receipts for its authenticated phase.
+    """
+
+    def __init__(self, native_reader: object, *, original_receipt_sha256: str):
+        if not _sha(original_receipt_sha256):
+            raise ValueError("original recovery receipt digest unavailable")
+        self.native_reader = native_reader
+        self._original_sha = original_receipt_sha256
+
+    def inspect_state(self, operation: str) -> AF227NativeDiskObservation:
+        try:
+            from aifordable_api.af227_e8_native_custody import (
+                E8NativeCustodyReader,
+                NativeCustody,
+            )
+            from aifordable_api.af227_e8_native_files import (
+                HELD_HASH,
+                NORMAL_HASH,
+                READY_HASH,
+            )
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 native custody reader unavailable") from exc
+        if type(self.native_reader) is not E8NativeCustodyReader:
+            raise NativeManagerUnproved("native reader is not the original AF227 type")
+        result = self.native_reader.observe(operation, self._original_sha)
+        if (
+            type(result) is not NativeCustody
+            or not _sha(result.receipt_digest)
+            or result.original_receipt_digest != self._original_sha
+            or not _sha(result.selector_digest)
+        ):
+            raise NativeManagerUnproved("native Original release and custody unavailable")
+        roles = (
+            result.held_receipt_sha256,
+            result.ready_receipt_sha256,
+            result.normal_receipt_sha256,
+        )
+        if any(value is not None and not _sha(value) for value in roles):
+            raise NativeManagerUnproved("AF227 native retained role receipts malformed")
+        native_phase = result.phase
+        match native_phase:
+            case "original":
+                profile = "original"
+                selector = result.selector_digest
+                custody = CustodyProof(CustodyState.ORIGINAL, self._original_sha)
+            case "original-prepared":
+                profile = "original"
+                selector = result.selector_digest
+                custody = CustodyProof(CustodyState.PREPARED, self._original_sha)
+                roles = (None, None, None)
+            case "held":
+                profile = "held"
+                selector = HELD_HASH
+                # AF actor verifies Held's receipt separately while the
+                # original owner-retained rollback receipt stays immutable.
+                custody = CustodyProof(CustodyState.CANDIDATE, self._original_sha)
+                if roles[0] != result.receipt_digest:
+                    raise NativeManagerUnproved("AF227 Held role receipt differs from live proof")
+            case "ready":
+                profile = "ready"
+                selector = READY_HASH
+                custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
+                if roles[1] != result.receipt_digest:
+                    raise NativeManagerUnproved("AF227 Ready role receipt differs from live proof")
+            case "normal":
+                profile = "normal"
+                selector = NORMAL_HASH
+                custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
+                if roles[2] != result.receipt_digest:
+                    raise NativeManagerUnproved("AF227 Normal role receipt differs from live proof")
+            case _:
+                raise NativeManagerUnproved("unknown AF227 native disk phase")
+        return AF227NativeDiskObservation(
+            operation=operation, profile=profile, selector_digest=selector,
+            custody=custody, held_receipt_sha256=roles[0],
+            ready_receipt_sha256=roles[1], normal_receipt_sha256=roles[2],
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AF227LoadedOwnerObservation:
+    """Bound externally to the actual original process, imported e8 code and wheel.
+
+    This must be a verified owner observation, not the expected digest from
+    a release plan or an HTTP health response alone.
+    """
+
+    generation: Generation
+    artifact_digest: str
+    readiness: str  # held | ready
+
+
+class AF227LoadedOwnerReader(Protocol):
+    def inspect_loaded(self, generation: Generation) -> AF227LoadedOwnerObservation:
+        ...
+
+
+class AF227NativeFiles(Protocol):
+    """Existing AF227 E8NativeFiles methods; no copied implementation here."""
+
+    def prepare_held(self, operation: str) -> object: ...
+    def publish_held(self, operation: str, receipt_sha256: str) -> object: ...
+    def prepare_ready_from_held(self, operation: str, held_sha256: str) -> object: ...
+    def publish_ready_from_held(self, operation: str, ready_sha256: str) -> object: ...
+    def prepare_normal(
+        self, operation: str, ready_sha256: str, original_sha256: str
+    ) -> object: ...
+    def recover_original_before_p(
+        self, operation: str, ready_sha256: str
+    ) -> object: ...
+    def recover_original_from_held(
+        self, operation: str, held_sha256: str
+    ) -> object: ...
+
+
+class AF227NativeFileSide(Protocol):
+    """The actual existing AF227 E8NativeFixedHostFileSide file operations."""
+
+    def select_candidate(self) -> None: ...
+    def select_ready_candidate(self) -> None: ...
+    def select_original(self) -> None: ...
+    def publish_normal_policy(self) -> None: ...
+    def recover_published_normal(self) -> None: ...
+    def observe_original_twice(self) -> object: ...
+
+
+class AF227SideFactory(Protocol):
+    def __call__(
+        self, *, files: AF227NativeFiles, reader: object,
+        operation: str, original_receipt_sha256: str,
+        held_receipt_sha256: str | None,
+        ready_receipt_sha256: str | None,
+        normal_receipt_sha256: str | None,
+        current_c3_phase_receipt: Callable[[], str],
+    ) -> AF227NativeFileSide: ...
+
+
+class AuthenticatedC3PhaseAuthority(FabricPhaseAuthority, Protocol):
+    def current_c3_phase_receipt(self, request: Request) -> str: ...
+
+
+def bind_existing_af227_file_side(
+    *, files: AF227NativeFiles, reader: object,
+    operation: str, original_receipt_sha256: str,
+    held_receipt_sha256: str | None,
+    ready_receipt_sha256: str | None,
+    normal_receipt_sha256: str | None,
+    current_c3_phase_receipt: Callable[[], str],
+) -> AF227NativeFileSide:
+    """Use exact existing AF227 native file effects, not a second actor."""
+    try:
+        from aifordable_api.af227_e8_native_custody import (
+            E8NativeCustodyReader,
+            E8NativeFixedHostFileSide,
+        )
+        from aifordable_api.af227_e8_native_files import E8NativeFiles
+    except ImportError as exc:
+        raise NativeManagerUnproved("original AF227 native file side unavailable") from exc
+    if type(files) is not E8NativeFiles or type(reader) is not E8NativeCustodyReader:
+        raise NativeManagerUnproved("AF227 original native actor/reader mismatch")
+    return E8NativeFixedHostFileSide(
+        files, reader, operation, original_receipt_sha256,
+        held_receipt_sha256, ready_receipt_sha256, normal_receipt_sha256,
+        current_c3_phase_receipt=current_c3_phase_receipt,
+    )
+
+
+@dataclass(slots=True)
+class _GuardedEffect:
+    request: Request
+    guard: PhaseGuard
+    host: object
+    open: bool = True
+
+
+_RUNNING_NATIVE: ContextVar[_GuardedEffect | None] = ContextVar(
+    "runner-mcp-af227-current-native-guard", default=None,
+)
+
+
+class GuardedAF227PhaseAuthority:
+    """Only propagate F35's authentic JIT guard to the individual native effects.
+
+    Delegates execute_once in full: it neither creates a receipt nor a lease.
+    Context is synchronous and invalidated on return; no detached mutations.
+    """
+
+    def __init__(self, authority: AuthenticatedC3PhaseAuthority, host: object):
+        self._authority = authority
+        self._host = host
+
+    def execute_once(
+        self, request: Request, action: Callable[[PhaseGuard], Outcome],
+    ) -> Outcome:
+        def guarded(guard: PhaseGuard) -> Outcome:
+            scope = _GuardedEffect(request=request, guard=guard, host=self._host)
+            token = _RUNNING_NATIVE.set(scope)
+            try:
+                result = action(guard)
+                # Stage the *next* immutable profile under the existing
+                # admitted prior phase, after its actual process postcondition
+                # and before F35 seals that phase. Both receipts are inode-
+                # bound only after AF227's real owner-native filesystem write.
+                if (
+                    type(result) is Outcome and result.state == "OBSERVED"
+                    and result.attempted is True and result.after is not None
+                ):
+                    try:
+                        if (
+                            request.phase is Phase.START_CANDIDATE
+                            and request.binding.promotion is None
+                        ):
+                            self._host._stage_ready_after_held(result.after)
+                        elif request.phase is Phase.START_READY_CANDIDATE:
+                            self._host._stage_normal_after_ready(result.after)
+                    except Exception:  # noqa: BLE001 - possibly durable native effect
+                        return Outcome(
+                            "HOLD", "next-native-profile-preparation-unproved", True,
+                        )
+                return result
+            finally:
+                scope.open = False
+                _RUNNING_NATIVE.reset(token)
+
+        return self._authority.execute_once(request, guarded)
+
+
+def native_policy_digest(sample: OwnerSystemdSample) -> str:
+    """Actual effective manager policy, independent of selected disk profile."""
+    if (
+        type(sample) is not OwnerSystemdSample
+        or sample.effective_restart not in ("no", "on-failure")
+        or type(sample.force_restart_empty) is not bool
+    ):
+        raise NativeManagerUnproved("effective systemd restart policy unproved")
+    canonical = (
+        "systemd:effective-restart-policy/v1\n"
+        f"Restart={sample.effective_restart}\n"
+        f"RestartForceExitStatusEmpty={int(sample.force_restart_empty)}\n"
+    )
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def _receipt(result: object, expected_disk: str) -> str:
+    sha = getattr(result, "receipt_sha256", None)
+    if not _sha(sha) or getattr(result, "disk", None) != expected_disk:
+        raise NativeManagerUnproved("native AF227 file effect receipt unproved")
+    return sha
+
+
+class AF227OwnerFixedHost(FixedHost):
+    """One fixed original API role across an admitted M/P/N/C3 operation.
+
+    The files/custody/loaded readers and exact binding are installed by the
+    private original owner. Reader interfaces do NOT grant authorization; the
+    F35 execute_once guard and original reader's native proof both must pass.
+    """
+
+    def __init__(
+        self, *, binding: Binding, manager: OriginalOwnerUserSystemd,
+        files: AF227NativeFiles, custody: AF227NativeCustodyReader,
+        loaded: AF227LoadedOwnerReader,
+        normal_profile: NormalPolicyProfile | None,
+        authority: AuthenticatedC3PhaseAuthority,
+        side_factory: AF227SideFactory = bind_existing_af227_file_side,
+    ):
+        if (
+            type(binding) is not Binding
+            or type(manager) is not OriginalOwnerUserSystemd
+            or (normal_profile is not None and type(normal_profile) is not NormalPolicyProfile)
+            or not callable(side_factory)
+            or not callable(getattr(custody, "inspect_state", None))
+            or not callable(getattr(loaded, "inspect_loaded", None))
+        ):
+            raise ValueError("original fixed host owner binding unavailable")
+        self._binding = binding
+        self._manager = manager
+        self._files = files
+        self._custody = custody
+        self._loaded = loaded
+        self._normal_profile = normal_profile
+        self._f35 = authority
+        self._side_factory = side_factory
+        self._held_sha: str | None = None
+        self._ready_sha: str | None = None
+        self._normal_sha: str | None = None
+        self._side: AF227NativeFileSide | None = None
+
+    def executor_authority(self) -> GuardedAF227PhaseAuthority:
+        """Pass this wrapper as authority= to the UNMODIFIED executor."""
+        return GuardedAF227PhaseAuthority(self._f35, self)
+
+    def _phase(self, *allowed: Phase) -> Request:
+        active = _RUNNING_NATIVE.get()
+        if (
+            active is None or active.open is not True or active.host is not self
+            or type(active.request) is not Request
+            or active.request.binding != self._binding
+            or active.request.phase not in allowed
+        ):
+            raise NativeManagerUnproved("native effect outside exact F35 phase")
+        if active.guard.revalidate(active.request) is not None:
+            raise NativeManagerUnproved("original JIT guard rejected native effect")
+        return active.request
+
+    def _c3_receipt(self) -> str:
+        request = self._phase(Phase.RESTORE_ORIGINAL_AFTER_P)
+        receipt = self._f35.current_c3_phase_receipt(request)
+        if not _sha(receipt):
+            raise NativeManagerUnproved("authentic F35 current C3 receipt unavailable")
+        return receipt
+
+    def _disk(self) -> AF227NativeDiskObservation:
+        disk = self._custody.inspect_state(self._binding.operation)
+        if (
+            type(disk) is not AF227NativeDiskObservation
+            or disk.operation != self._binding.operation
+            or disk.profile not in ("original", "held", "ready", "normal")
+            or not _sha(disk.selector_digest)
+            or type(disk.custody) is not CustodyProof
+            or type(disk.custody.state) is not CustodyState
+            or not _sha(disk.custody.receipt_digest)
+            or any(
+                receipt is not None and not _sha(receipt)
+                for receipt in (
+                    disk.held_receipt_sha256, disk.ready_receipt_sha256,
+                    disk.normal_receipt_sha256,
+                )
+            )
+        ):
+            raise NativeManagerUnproved("native AF227 file and custody readback unavailable")
+        binding = self._binding
+        match disk.profile:
+            case "original":
+                expected = binding.original.selector_digest
+            case "held":
+                expected = binding.candidate.selector_digest
+            case "ready":
+                if binding.promotion is None:
+                    raise NativeManagerUnproved("native ready profile unbound")
+                expected = binding.promotion.ready.selector_digest
+            case "normal":
+                if self._normal_profile is None:
+                    raise NativeManagerUnproved("Normal profile not sealed after native preparation")
+                expected = self._normal_profile.release.selector_digest
+        if expected is not None and disk.selector_digest != expected:
+            raise NativeManagerUnproved("native selected profile digest differs from plan")
+        if disk.profile == "original":
+            expected_state = (CustodyState.ORIGINAL, CustodyState.PREPARED)
+            expected_receipt = binding.receipt_digest
+        elif disk.profile == "held":
+            expected_state = (CustodyState.CANDIDATE,)
+            expected_receipt = binding.receipt_digest
+        elif disk.profile == "ready":
+            expected_state = (CustodyState.CANDIDATE,)
+            expected_receipt = binding.promotion.receipt_digest
+        else:
+            if self._normal_profile is None:
+                raise NativeManagerUnproved("Normal retained native phase not yet sealed")
+            expected_state = (CustodyState.CANDIDATE,)
+            expected_receipt = self._normal_profile.custody_receipt_digest
+        if (
+            disk.custody.state not in expected_state
+            or disk.custody.receipt_digest != expected_receipt
+        ):
+            raise NativeManagerUnproved("native owner-retained custody digest mismatch")
+        # Only the AF227 reader may reconcile its already-durable P receipt
+        # across an executor restart; never infer it from current disk bytes.
+        if disk.held_receipt_sha256 is not None:
+            self._held_sha = disk.held_receipt_sha256
+        if disk.ready_receipt_sha256 is not None:
+            self._ready_sha = disk.ready_receipt_sha256
+        if disk.normal_receipt_sha256 is not None:
+            self._normal_sha = disk.normal_receipt_sha256
+        return disk
+
+    def observe(self) -> Observation:
+        manager = self._manager.observe()
+        disk = self._disk()
+        if manager.state == "active":
+            if type(manager.generation) is not Generation:
+                raise NativeManagerUnproved("active process generation missing")
+            actual = self._loaded.inspect_loaded(manager.generation)
+            if (
+                type(actual) is not AF227LoadedOwnerObservation
+                or actual.generation != manager.generation
+                or not _sha(actual.artifact_digest)
+                or actual.readiness not in ("held", "ready")
+            ):
+                raise NativeManagerUnproved("actual loaded e8 code not verified")
+            artifact = actual.artifact_digest
+            readiness = actual.readiness
+        else:
+            artifact = None
+            readiness = "not-running"
+        return Observation(
+            target=self._binding.target,
+            manager=self._binding.manager,
+            boot=manager.boot,
+            selector_digest=disk.selector_digest,
+            generation=manager.generation,
+            artifact_digest=artifact,
+            listener=manager.listener,
+            cgroup_empty=manager.cgroup_empty,
+            pending_jobs=manager.pending_jobs,
+            unit_loaded=manager.unit_loaded,
+            state=manager.state,
+            readiness=readiness,
+            need_daemon_reload=manager.need_daemon_reload,
+            custody=disk.custody,
+        )
+
+    def generation_absent(self, generation: Generation) -> bool:
+        return self._manager.generation_absent(generation)
+
+    def observe_policy(self) -> PolicySample:
+        # Separate manager policy sample from the independently validated file
+        # selector. Re-read actual process and policy around this sample.
+        before = self._manager.observe()
+        observation = self.observe()
+        after = self._manager.observe()
+        if before != after:
+            raise NativeManagerUnproved("effective systemd policy drift")
+        return PolicySample(
+            observation=observation,
+            effective_restart=after.effective_restart,
+            force_restart_empty=after.force_restart_empty,
+            restart_count=after.restart_count,
+            policy_digest=native_policy_digest(after),
+        )
+
+    def _build_side(self) -> AF227NativeFileSide:
+        if not _sha(self._held_sha):
+            raise NativeManagerUnproved("durable AF227 Held receipt unavailable")
+        reader = getattr(self._custody, "native_reader", None)
+        return self._side_factory(
+            files=self._files, reader=reader,
+            operation=self._binding.operation,
+            original_receipt_sha256=self._binding.receipt_digest,
+            held_receipt_sha256=self._held_sha,
+            ready_receipt_sha256=self._ready_sha,
+            normal_receipt_sha256=self._normal_sha,
+            current_c3_phase_receipt=self._c3_receipt,
+        )
+
+    def select_candidate(self) -> None:
+        self._phase(Phase.START_CANDIDATE)
+        staged = self._files.prepare_held(self._binding.operation)
+        self._held_sha = _receipt(staged, "HELD_PENDING")
+        self._side = self._build_side()
+        self._phase(Phase.START_CANDIDATE)
+        self._side.select_candidate()
+
+    def _stage_ready_after_held(self, expected_held: Observation) -> None:
+        """Stage true Ready inode under original Held-start F35 reservation.
+
+        No future Ready receipt can be prebound before this actual file write.
+        The Held process, listener and manager MUST remain stable with the
+        pending Ready sidecar; changes retain durable HOLD.
+        """
+        self._phase(Phase.START_CANDIDATE)
+        if (
+            self._binding.promotion is not None
+            or not _sha(self._held_sha) or self._ready_sha is not None
+        ):
+            raise NativeManagerUnproved("Held not ready for first Ready receipt")
+        first, second = self.observe(), self.observe()
+        if first != expected_held or second != first:
+            raise NativeManagerUnproved("Held process/manager not independently stable")
+        self._phase(Phase.START_CANDIDATE)
+        staged = self._files.prepare_ready_from_held(
+            self._binding.operation, self._held_sha,
+        )
+        self._ready_sha = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
+        self._phase(Phase.START_CANDIDATE)
+        after, readback = self.observe(), self.observe()
+        if (
+            after != expected_held or readback != after
+            or self._disk().ready_receipt_sha256 != self._ready_sha
+        ):
+            raise NativeManagerUnproved("pending Ready altered live Held or receipt")
+
+    def bind_prepared_promotion(
+        self, promotion: Promotion, *, previous: Outcome,
+    ) -> Binding:
+        """One-way private binding after F35's durable Held-start observation.
+
+        The following executor phases keep the SAME F35 operation/plan/fence,
+        but now include the *real* Ready receipt created after Held start.
+        This does not grant a phase or mutate systemd/files itself.
+        """
+        if (
+            self._binding.promotion is not None
+            or type(promotion) is not Promotion
+            or type(previous) is not Outcome
+            or previous.state != "OBSERVED"
+            or previous.reason != "phase-postcondition-proved"
+            or previous.attempted is not True
+            or not _sha(self._ready_sha)
+            or promotion.receipt_digest != self._ready_sha
+            or promotion.ready.artifact_digest != self._binding.candidate.artifact_digest
+        ):
+            raise NativeManagerUnproved("real native Ready promotion receipt mismatch")
+        try:
+            from aifordable_api.af227_e8_native_files import READY_HASH
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 pinned Ready profile unavailable") from exc
+        if promotion.ready.selector_digest != READY_HASH:
+            raise NativeManagerUnproved("Ready promotion not bound to AF native profile")
+        observed, readback = self.observe(), self.observe()
+        if (
+            observed != previous.after or readback != observed
+            or observed.selector_digest != self._binding.candidate.selector_digest
+            or observed.state != "active" or observed.readiness != "held"
+            or self._disk().ready_receipt_sha256 != self._ready_sha
+        ):
+            raise NativeManagerUnproved("original Held/Ready preparation drifted")
+        binding = replace(self._binding, promotion=promotion)
+        self._binding = binding
+        return binding
+
+    def select_ready_candidate(self) -> None:
+        self._phase(Phase.START_READY_CANDIDATE)
+        if (
+            not (_sha(self._held_sha) and _sha(self._ready_sha))
+            or self._binding.promotion is None
+            or self._binding.promotion.receipt_digest != self._ready_sha
+            or self._disk().ready_receipt_sha256 != self._ready_sha
+        ):
+            raise NativeManagerUnproved("genuine pre-staged Ready receipt unavailable")
+        self._side = self._build_side()
+        self._phase(Phase.START_READY_CANDIDATE)
+        self._side.select_ready_candidate()
+
+    def select_original(self) -> None:
+        self._phase(Phase.RESTORE_ORIGINAL)
+        self._side = self._build_side()
+        self._phase(Phase.RESTORE_ORIGINAL)
+        self._side.select_original()
+
+    def _stage_normal_after_ready(self, expected_ready: Observation) -> None:
+        """Effectful Normal preparation under the original Ready JIT callback.
+
+        P needs the *actual* inode-bound Normal receipt BEFORE its admission.
+        The two Ready snapshots must remain identical before and after the
+        preparation, otherwise the original F35 phase ends in durable HOLD.
+        """
+        self._phase(Phase.START_READY_CANDIDATE)
+        if not _sha(self._ready_sha) or self._normal_sha is not None:
+            raise NativeManagerUnproved("Ready receipt missing or Normal already prepared")
+        first, second = self.observe(), self.observe()
+        if first != expected_ready or second != first:
+            raise NativeManagerUnproved("original Ready process/preimage not independently stable")
+        self._phase(Phase.START_READY_CANDIDATE)
+        staged = self._files.prepare_normal(
+            self._binding.operation, self._ready_sha,
+            self._binding.receipt_digest,
+        )
+        self._normal_sha = _receipt(staged, "READY_ACTIVE_NORMAL_PENDING")
+        self._phase(Phase.START_READY_CANDIDATE)
+        after, readback = self.observe(), self.observe()
+        if after != expected_ready or readback != after:
+            raise NativeManagerUnproved("prepared Normal altered Ready process/manager")
+
+    def bind_prepared_normal_profile(self, profile: NormalPolicyProfile) -> None:
+        """Admit ONLY already native-prepared Normal before constructing P plan.
+
+        After F35 persisted the true Ready OBSERVED receipt, the owner may
+        bind this profile, but it cannot supply an unrelated Normal digest.
+        It is not an execution permit; P still needs a new F35 phase.
+        """
+        if (
+            type(profile) is not NormalPolicyProfile
+            or self._normal_profile is not None
+            or not _sha(self._normal_sha)
+            or profile.custody_receipt_digest != self._normal_sha
+            or self._binding.promotion is None
+            or profile.release.artifact_digest
+            != self._binding.promotion.ready.artifact_digest
+        ):
+            raise NativeManagerUnproved("native prepared Normal plan receipt mismatch")
+        try:
+            from aifordable_api.af227_e8_native_files import NORMAL_HASH
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 pinned Normal profile unavailable") from exc
+        if profile.release.selector_digest != NORMAL_HASH:
+            raise NativeManagerUnproved("Normal selector differs from AF227 immutable bytes")
+        self._normal_profile = profile
+        snapshot, readback = self._disk(), self._disk()
+        if (
+            snapshot != readback or snapshot.profile != "ready"
+            or snapshot.normal_receipt_sha256 != self._normal_sha
+        ):
+            self._normal_profile = None
+            raise NativeManagerUnproved("actual native Normal pending identity unproved")
+
+    def prepared_normal_receipt_sha256(self) -> str:
+        """Only the F35-authenticated owner may bind this actual durable SHA to P."""
+        if not _sha(self._normal_sha):
+            raise NativeManagerUnproved("authenticated Normal preparation not completed")
+        return self._normal_sha
+
+    def publish_normal_policy(self) -> None:
+        self._phase(Phase.PUBLISH_NORMAL_POLICY)
+        if not (_sha(self._ready_sha) and _sha(self._normal_sha)):
+            raise NativeManagerUnproved("P requires previously prepared native Normal receipt")
+        self._side = self._build_side()
+        self._phase(Phase.PUBLISH_NORMAL_POLICY)
+        self._side.publish_normal_policy()
+
+    def recover_published_normal(self) -> None:
+        self._phase(Phase.RESTORE_ORIGINAL_AFTER_P)
+        self._side = self._build_side()
+        self._phase(Phase.RESTORE_ORIGINAL_AFTER_P)
+        self._side.recover_published_normal()
+
+    def stop(self) -> None:
+        self._phase(
+            Phase.STOP_ORIGINAL, Phase.STOP_CANDIDATE,
+            Phase.STOP_HELD_FOR_PROMOTION, Phase.STOP_READY_CANDIDATE,
+            Phase.STOP_PUBLISHED_NORMAL,
+        )
+        self._manager.stop()
+
+    def reload_manager(self) -> None:
+        self._phase(
+            Phase.START_CANDIDATE, Phase.START_READY_CANDIDATE,
+            Phase.RESTORE_ORIGINAL, Phase.CONFIRM_NORMAL_POLICY,
+            Phase.RESTORE_ORIGINAL_AFTER_P,
+        )
+        self._manager.reload_manager()
+
+    def start(self) -> None:
+        self._phase(
+            Phase.START_CANDIDATE, Phase.START_READY_CANDIDATE,
+            Phase.RESTORE_ORIGINAL, Phase.RESTORE_ORIGINAL_AFTER_P,
+        )
+        self._manager.start()

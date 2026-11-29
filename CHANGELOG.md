@@ -1,3 +1,19 @@
+## 0.1.221 — #341 AF227 owner native FixedHost composition (SOURCE ONLY)
+
+- One concrete original-owner `AF227OwnerFixedHost` composes the existing
+  AF227 e8 V3 file actor/effects bridge, Runner-MCP 0.1.220 systemd-process
+  manager, retained native disk custody and verified loaded-process readers.
+- Reuses the unchanged `BoundedMaintenanceExecutor` and original F35
+  `execute_once`; a synchronous context-bound JIT guard revalidates each
+  individual AF file preparation/CAS, systemd stop/reload/start and C3 effect.
+- Only the actual F35 callback may provide the deferred native C3 reservation
+  receipt; no invented digest, updater, service, store or automatic recovery.
+- Fail-closed until AF227's real Original/Held/Ready/Normal read-only custody
+  reader and Held-to-Original rescue exist and until the original loaded-wheel
+  proof and F35 producer exclusion are physically qualified.
+- Focused new unit/guard tests are NOT a full isolated AF227+systemd+F35
+  P/C3 integration trial. Original active 0.1.200 and API are untouched.
+
 ## 0.1.220 — #341 genuine original owner systemd/process half of FixedHost (SOURCE ONLY)
 
 - Introduces one bounded original-owner user-systemd manager/procfs/owned-TCP-port

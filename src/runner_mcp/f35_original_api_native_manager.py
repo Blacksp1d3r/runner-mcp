@@ -125,8 +125,6 @@ class OriginalOwnerUserSystemd:
         root = self._cgroup.resolve(strict=True)
         candidate = root.joinpath(*group[1:].split("/"))
         # No symlink traversal through a caller-selected cgroup or service.
-        for parent in (root, *candidate.relative_to(root).parents):
-            _ = parent  # all actual components checked below
         current = root
         for part in group[1:].split("/"):
             current = current / part
@@ -134,6 +132,8 @@ class OriginalOwnerUserSystemd:
                 raise NativeManagerUnproved("owner cgroup symlink changed")
         if not candidate.exists():
             return set()
+        if (candidate / "cgroup.procs").is_symlink():
+            raise NativeManagerUnproved("owner cgroup process file is a symlink")
         raw = (candidate / "cgroup.procs").read_text("ascii")
         if len(raw) > 131072:
             raise NativeManagerUnproved("owner cgroup membership unbounded")
@@ -191,8 +191,8 @@ class OriginalOwnerUserSystemd:
                 ):
                     raise NativeManagerUnproved("listener network namespace changed")
                 self._netns = ns
-                if pid not in members or not inodes or not (
-                    inodes & self._owned_socket_inodes(pid)
+                if pid not in members or not inodes or not inodes.issubset(
+                    self._owned_socket_inodes(pid)
                 ):
                     raise NativeManagerUnproved("owner process/port not coupled")
                 listener = "owned"

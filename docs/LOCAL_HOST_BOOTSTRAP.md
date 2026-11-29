@@ -86,13 +86,45 @@ approved source digest. Only then, locally and intentionally:
 ~~~bash
 python3 scripts/managed_host_bootstrap.py stage \
   --manifest /PRIVATE/host-bootstrap.json --source "$PWD" \
-  --accept-plan THE_FULL_PLAN_SHA256
+  --accept-plan THE_FULL_PLAN_SHA256 --with-onboarding-status
 ~~~
 
 The stage uses the existing installer in a fresh isolated install root
 and a fresh isolated launcher directory, without changing ~/.local/bin.
 It checks installed pip check and runner-mcp --help. A failed stage
 must be diagnosed, not retried automatically. Never use a sudo invocation.
+
+### Optional local onboarding closeout (#735)
+
+For a **new**, not-yet-staged host, the operator invocation above includes
+`--with-onboarding-status`. Existing machine consumers may omit this flag.
+Do not rerun a completed stage to obtain this guidance.
+
+This preserves the original private `stage-result.json` byte format and
+the default CLI output for existing machine consumers. The optional stdout
+envelope `runner-mcp/local-host-stage-closeout/v1` contains the canonical
+`stage_result` and a separate, advisory `onboarding` observation. It uses
+the existing staged CLI's read-only `agent-bus status` for the default
+configuration under the same owner's home, after the successful stage
+marker has been persisted.
+
+- `base_config=NOT_INITIALIZED`: the existing strict reader confirmed
+  absent/empty valid base config. Only the same unprivileged local owner
+  (local account and UID in the advisory, same pinned source) may separately
+  decide to run the staged `runner-mcp setup` with an approved real project.
+- `base_config=INITIALIZED`: retain existing configuration; relay
+  configuration presence is not live authentication, enrollment or ACK.
+- `base_config=UNKNOWN`: review the existing configuration; an unsafe,
+  partial, inaccessible, unexpected, older CLI or explicitly overridden
+  config is never treated as missing. No automatic setup or retry.
+
+The advisory has no activation authority and neither performs setup nor
+prints config contents, a credential, private path or raw subprocess output.
+It is local-only output; do not copy the operator account into public issues.
+A failed status observation does not invalidate a successful non-serving
+stage. Existing owner-approved setup and independent Fabric issuer admission
+remain separate steps. For an already staged host, use the existing read-only
+`agent-bus status` procedure below; never restage solely for this report.
 
 ## Offline local wheelhouse (isolated target; no new network route)
 

@@ -74,10 +74,21 @@ C3 head do not each imply a live systemd/SQL operation.
    does true AF CAS; two native post-CAS readbacks; guarded
    `host.reload_manager(); host.start()`; prove actual Held loaded e8
    process+port+readiness and new independent PID generation.
-3. **Held→Ready**: stop Held and prove retirement; stage real
-   `prepare_ready_from_held(op,held_sha)`; AF native
-   `select_ready_candidate()`; two true Ready disk readings; reload/start
-   guarded manager; independently prove Ready process/executable/port.
+   **Before F35 persists Held OBSERVED**, under that SAME JIT callback:
+   revalidate, independently observe the unchanged Held process twice,
+   stage `E8NativeFiles.prepare_ready_from_held(op,actual_held_sha)`,
+   capture its inode-bound READY receipt and read Held/process/manager twice
+   again. A changed effective manager or unknown pending file => HOLD.
+   Original STOP/START uses `Binding.promotion=None`, never a guessed
+   future Ready receipt.
+3. **Held→Ready**: after durable F35 Held OBSERVED, bind a *one-way*
+   `Promotion(Release(exact_READY_HASH,same_e8_artifact),
+   real_staged_ready_receipt)` using `host.bind_prepared_promotion`;
+   all other Binding operation/owner/target/plan/fence fields remain unchanged.
+   Stop Held and prove retirement; `select_ready_candidate()` now performs
+   only genuine pre-staged Ready CAS, NOT duplicate prepare. Two independent
+   Ready disk observations precede guarded daemon-reload/start and real
+   Ready loaded executable, generation, cgroup and port checks.
 4. **Normal staged under same Ready callback**: *after* Ready
    `Outcome(OBSERVED)` and two Ready/process observations, but **before**
    F35 persists that Ready receipt, separately revalidate the SAME F35 guard
@@ -128,9 +139,11 @@ C3 head do not each imply a live systemd/SQL operation.
 
 ## Remaining acceptance evidence (do not misstate)
 
-- AF227 #1062 must provide trustworthy reusable native recovered
-  Held/Ready/Normal role SHA readers across executor restart, Ready receipt
-  stable during Normal pending stage, and pre-P staged Normal cancellation.
+- AF227 #1062 supplies first-party retained role SHA readers, true Ready
+  custody during Normal pending, and native pre-P staged Normal cancellation;
+  this PR must be merged with exact source/CI before an actual deployment.
+  #341 must prove the same receipt coupling during isolated real systemd
+  execution, including the newly required staging of Ready under Held JIT.
 - F35 #2574 manual original owner claim, continuous actual exclusion, fixed
   SQL backend and native ACK are in F35 ownership. AIs are not the authority.
 - #943 exact original MCP 0.1.200 source+wheel attestation, local armed
@@ -140,3 +153,16 @@ C3 head do not each imply a live systemd/SQL operation.
   must pass both pre-P and post-P paths, with original files, process and port
   independently proven after restoration, BEFORE any live API switch.
   GitHub main source acceptance and partial CI are not that proof.
+
+## 29 November 2026 — isolated test location and exact source limits
+
+The exploratory public GitHub-hosted Runner-MCP cross-repo job was removed:
+its default repository-scoped token cannot read private AIfordable and
+Runner-Fabric source. Do not copy credentials to public CI or vendor those
+private files into this public repository. The bounded integration fixture is
+preserved under a DISTINCT **private AIfordable branch** owned by #341; it is
+opt-in and does not confer a test PASS merely by being committed. An actual
+cross-repo run requires an already authorized private disposable Linux
+execution environment with all three exact source revisions and a genuine
+F35 authenticated per-phase issuer/receipt. The original process and API
+remain unchanged until those proofs and existing #943 rollback succeed.

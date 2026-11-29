@@ -27,6 +27,8 @@ class Phase(Enum):
     STOP_READY_CANDIDATE = "stop-ready-candidate"
     PUBLISH_NORMAL_POLICY = "publish-normal-policy"
     CONFIRM_NORMAL_POLICY = "confirm-normal-policy"
+    STOP_PUBLISHED_NORMAL = "stop-published-normal"
+    RESTORE_ORIGINAL_AFTER_P = "restore-original-after-p"
     RESTORE_ORIGINAL = "restore-original"
 
 
@@ -197,6 +199,15 @@ class FixedHost(Protocol):
 
     def publish_normal_policy(self) -> None:
         """Publish only the prebound Normal disk profile, without reload or restart."""
+        ...
+
+    def recover_published_normal(self) -> None:
+        """Restore exact retained Original from a published Normal disk state.
+
+        The original AF227 owner must bind the *post-P* native CAS/receipt and
+        original immutable recovery preimage. Never use pre-P cancel, generic
+        Ready selector restoration or unconditional disk writes here.
+        """
         ...
 
     def reload_manager(self) -> None: ...
@@ -677,6 +688,45 @@ def _normal_phase_plan_valid(
         )
     return False
 
+def _post_p_recovery_plan_valid(
+    binding: Binding, request: Request, plan: object,
+) -> bool:
+    """A distinct C3 recovery predecessor; actual authenticity stays in Fabric.
+
+    Reuse the existing P evidence rather than inventing a second journal or
+    treating the Normal disk selector as proof of successful publication.
+    """
+    if not (
+        type(plan) is NormalPolicyPhasePlan
+        and plan.publication is not None
+        and type(plan.publication) is NormalPublicationEvidence
+        and _digest(plan.publication_receipt_digest)
+        and _generation(plan.ready_outcome.after.generation)
+        and request.retired == plan.ready_outcome.after.generation
+    ):
+        return False
+    # Reuse the already reviewed Ready -> P admission and exact role-local
+    # receipt checks, with no assumption that N ever succeeded.
+    previous = replace(
+        request, phase=Phase.CONFIRM_NORMAL_POLICY,
+        expected_before=plan.publication.published.observation,
+        retired=binding.original_generation,
+    )
+    if not _normal_phase_plan_valid(binding, previous, plan):
+        return False
+    published = plan.publication.published.observation
+    if request.phase is Phase.STOP_PUBLISHED_NORMAL:
+        return request.expected_before == published
+    if request.phase is not Phase.RESTORE_ORIGINAL_AFTER_P:
+        return False
+    # A crash after P may have retired Ready without a successful stop phase.
+    # The native owner still needs explicit Fabric recovery authorization.
+    stopped = replace(
+        published, generation=None, artifact_digest=None, listener="absent",
+        cgroup_empty=True, state="inactive", readiness="not-running",
+    )
+    return request.expected_before == stopped
+
 
 def _valid_request(binding: Binding, request: object) -> bool:
     if (
@@ -688,6 +738,39 @@ def _valid_request(binding: Binding, request: object) -> bool:
         return False
     before, retired = request.expected_before, request.retired
     promotion, lineage = binding.promotion, request.lineage
+    if request.phase in (
+        Phase.STOP_PUBLISHED_NORMAL, Phase.RESTORE_ORIGINAL_AFTER_P,
+    ):
+        return (
+            promotion is not None
+            and type(lineage) is PromotionLineage
+            and _generation(lineage.held_generation)
+            and lineage.held_generation.boot == binding.original_generation.boot
+            and lineage.held_generation != binding.original_generation
+            and _digest(lineage.prior_receipt_digest)
+            and retired not in (binding.original_generation, lineage.held_generation)
+            and _observation(before)
+            and before.target == binding.target and before.manager == binding.manager
+            and before.boot == binding.original_generation.boot
+            and before.unit_loaded is True and before.pending_jobs == 0
+            and before.need_daemon_reload is True
+            and (
+                (
+                    request.phase is Phase.STOP_PUBLISHED_NORMAL
+                    and before.generation == retired
+                    and before.artifact_digest == promotion.ready.artifact_digest
+                    and before.cgroup_empty is False
+                    and before.listener == ("owned" if binding.listener_required else "absent")
+                    and before.state == "active" and before.readiness == "ready"
+                )
+                or (
+                    request.phase is Phase.RESTORE_ORIGINAL_AFTER_P
+                    and before.generation is None and before.artifact_digest is None
+                    and before.cgroup_empty is True and before.listener == "absent"
+                    and before.state == "inactive" and before.readiness == "not-running"
+                )
+            )
+        )
     if request.phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY):
         # P/N are same-process policy changes, never stop/start transitions.
         # The actual Ready/Normal selector is checked by the owner-bound plan.
@@ -876,6 +959,83 @@ class BoundedMaintenanceExecutor:
         check_guard()
         return Outcome("OBSERVED", "phase-postcondition-proved", True, after.observation)
 
+    def _execute_post_p_recovery(
+        self, request: Request, before: Observation,
+        check_guard: Callable[[], None], mutate: Callable[[Callable[[], None]], None],
+    ) -> Outcome:
+        """Typed post-P C3 action; no implicit retry or automatic recovery."""
+        binding = self._binding
+        plan = self._normal_plan
+        assert plan is not None and plan.publication is not None
+        assert request.lineage is not None
+        ready = request.retired
+        if (
+            self._host.generation_absent(binding.original_generation) is not True
+            or self._host.generation_absent(request.lineage.held_generation) is not True
+            or (
+                request.phase is Phase.RESTORE_ORIGINAL_AFTER_P
+                and self._host.generation_absent(ready) is not True
+            )
+        ):
+            return Outcome("BLOCKED", "recovery-generation-unproved")
+        before_policy = self._host.observe_policy()
+        if not _policy_sample(before_policy) or before_policy.observation != before:
+            return Outcome("BLOCKED", "recovery-native-preimage-unproved")
+        expected_p = plan.publication.published
+        if request.phase is Phase.STOP_PUBLISHED_NORMAL:
+            if before_policy != expected_p:
+                return Outcome("BLOCKED", "recovery-published-policy-unproved")
+            mutate(self._host.stop)
+            observed = self._host.observe_policy()
+            readback = self._host.observe_policy()
+            expected_stopped = replace(
+                expected_p, observation=replace(
+                    before, generation=None, artifact_digest=None,
+                    listener="absent", cgroup_empty=True,
+                    state="inactive", readiness="not-running",
+                ),
+            )
+            if (
+                observed != expected_stopped or readback != expected_stopped
+                or self._host.generation_absent(ready) is not True
+            ):
+                return Outcome("HOLD", "post-p-stop-unproved", True)
+            check_guard()
+            return Outcome("OBSERVED", "phase-postcondition-proved", True, observed.observation)
+
+        expected_stopped = replace(
+            expected_p, observation=replace(
+                expected_p.observation, generation=None, artifact_digest=None,
+                listener="absent", cgroup_empty=True,
+                state="inactive", readiness="not-running",
+            ),
+        )
+        if before_policy != expected_stopped:
+            return Outcome("BLOCKED", "recovery-published-stop-unproved")
+        # Only the prebound AF227 native post-P CAS may replace the selector.
+        # The generic pre-P cancel/recover operation cannot handle this state.
+        mutate(self._host.recover_published_normal)
+        mutate(self._host.reload_manager)
+        stopped_original = self._host.observe()
+        if (
+            not _stopped(binding, stopped_original, binding.original)
+            or not _start_custody(binding, stopped_original, binding.original)
+            or self._host.generation_absent(ready) is not True
+        ):
+            return Outcome("HOLD", "recovery-original-prestart-unproved", True)
+        mutate(self._host.start)
+        after = self._host.observe()
+        if (
+            not _active(binding, after, binding.original)
+            or after.generation in (
+                binding.original_generation, request.lineage.held_generation, ready,
+            )
+            or self._host.generation_absent(ready) is not True
+        ):
+            return Outcome("HOLD", "recovery-original-restart-unproved", True)
+        check_guard()
+        return Outcome("OBSERVED", "phase-postcondition-proved", True, after)
+
     def execute(self, request: Request) -> Outcome:
         binding = self._binding
         if not _valid_request(binding, request):
@@ -885,6 +1045,13 @@ class BoundedMaintenanceExecutor:
             and not _normal_phase_plan_valid(binding, request, self._normal_plan)
         ):
             return Outcome("BLOCKED", "normal-policy-owner-unavailable")
+        if (
+            request.phase in (
+                Phase.STOP_PUBLISHED_NORMAL, Phase.RESTORE_ORIGINAL_AFTER_P,
+            )
+            and not _post_p_recovery_plan_valid(binding, request, self._normal_plan)
+        ):
+            return Outcome("BLOCKED", "post-p-original-recovery-unavailable")
         if self._authority is None:
             return Outcome("BLOCKED", "fabric-authority-unavailable")
 
@@ -942,6 +1109,13 @@ class BoundedMaintenanceExecutor:
                             receipt = Outcome("BLOCKED", "preimage-drift")
                         return receipt
                     phase = request.phase
+                    if phase in (
+                        Phase.STOP_PUBLISHED_NORMAL, Phase.RESTORE_ORIGINAL_AFTER_P,
+                    ):
+                        receipt = self._execute_post_p_recovery(
+                            request, before, check_guard, mutate,
+                        )
+                        return receipt
                     if phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY):
                         receipt = self._execute_normal_phase(
                             request, before, check_guard, mutate,

@@ -28,8 +28,10 @@ from runner_mcp.bounded_maintenance_executor import (
     Request,
 )
 from runner_mcp.f35_af227_native_fixedhost import (
+    AF227LegacyOriginalGitSourceObservation,
     AF227LegacyOriginalObservation,
     AF227NativeDiskObservation,
+    AF227OriginalGitSourcePin,
     AF227OwnerFixedHost,
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
@@ -717,3 +719,152 @@ def test_legacy_reader_is_opt_in_and_never_guessed(tmp_path):
     assert instance._legacy_original is None
     with pytest.raises(AssertionError, match="loaded process"):
         instance.observe()
+
+
+# Historical Original may have been installed directly from pinned Git source.
+# These source-only contract tests do not forge an original wheel or attest
+# real in-memory code; AF227's owner process reader is separately responsible
+# for comparing the complete Git blob manifest with installed RECORD bytes.
+def _git_pin():
+    return AF227OriginalGitSourcePin(
+        git_commit="a" * 40,
+        source_manifest_sha256=sha(b"exact-reviewed-138-git-blobs-manifest"),
+        installed_record_sha256=sha(b"independently-pinned-installed-record"),
+    )
+
+
+def _git_original_observation(generation, pin):
+    return AF227LegacyOriginalGitSourceObservation(
+        generation=generation, git_commit=pin.git_commit,
+        source_manifest_sha256=pin.source_manifest_sha256,
+        installed_record_sha256=pin.installed_record_sha256,
+        readiness="ready", evidence_scope="legacy-original-process-git-source-record/v1",
+    )
+
+
+def _git_host(tmp_path):
+    pin = _git_pin()
+    binding = owner_binding()
+    binding = replace(
+        binding, original=replace(
+            binding.original, artifact_digest=pin.source_manifest_sha256,
+        ),
+    )
+    base, _files, _authority = host(tmp_path, binding=binding)
+    legacy = LegacyOldOwner(_git_original_observation(binding.original_generation, pin))
+    instance = AF227OwnerFixedHost(
+        binding=binding, manager=base._manager, files=base._files,
+        custody=base._custody, loaded=base._loaded,
+        normal_profile=base._normal_profile, authority=base._f35,
+        side_factory=base._side_factory, legacy_original=legacy,
+        original_git_source_pin=pin,
+    )
+    return instance, legacy, pin
+
+
+def test_exact_pinned_git_original_before_stop_and_after_c3(tmp_path):
+    instance, legacy, pin = _git_host(tmp_path)
+    binding = instance._binding
+    generation = [binding.original_generation]
+    instance._manager.observe = lambda: _active_owner_sample(generation[0])
+    from runner_mcp.bounded_maintenance_executor import _active
+    first = instance.observe()
+    assert _active(binding, first, binding.original)
+    assert first.artifact_digest == pin.source_manifest_sha256
+    assert first.readiness == "ready"
+    assert first.custody.state is CustodyState.ORIGINAL
+
+    generation[0] = Generation(generation[0].boot, 24655, 774443)
+    legacy.result = _git_original_observation(generation[0], pin)
+    second = instance.observe()
+    assert _active(binding, second, binding.original)
+    assert second.generation != first.generation
+    assert second.artifact_digest == pin.source_manifest_sha256
+    assert legacy.calls == 2
+
+
+@pytest.mark.parametrize("changed", [
+    "git-commit", "source-manifest", "installed-record", "readiness",
+    "evidence-scope", "generation", "wheel-substitution", "unknown-type",
+])
+def test_historical_git_original_cannot_be_spoofed(tmp_path, changed):
+    instance, legacy, pin = _git_host(tmp_path)
+    binding = instance._binding
+    gen = binding.original_generation
+    instance._manager.observe = lambda: _active_owner_sample(gen)
+    actual = legacy.result
+    replacements = {
+        "git-commit": lambda: replace(actual, git_commit="b" * 40),
+        "source-manifest": lambda: replace(actual, source_manifest_sha256=sha(b"wrong")),
+        "installed-record": lambda: replace(actual, installed_record_sha256=sha(b"wrong")),
+        "readiness": lambda: replace(actual, readiness="held"),
+        "evidence-scope": lambda: replace(actual, evidence_scope="legacy-original-process-wheel-record/v1"),
+        "generation": lambda: replace(actual, generation=Generation(gen.boot, 1234, 99)),
+        "wheel-substitution": lambda: _legacy_observation(gen, binding),
+        "unknown-type": lambda: SimpleNamespace(
+            generation=gen, git_commit=pin.git_commit,
+            source_manifest_sha256=pin.source_manifest_sha256,
+            installed_record_sha256=pin.installed_record_sha256,
+            readiness="ready", evidence_scope=actual.evidence_scope,
+        ),
+    }
+    legacy.result = replacements[changed]()
+    with pytest.raises(NativeManagerUnproved, match="legacy Original"):
+        instance.observe()
+
+
+def test_git_provenance_unpinned_is_never_accepted(tmp_path):
+    pin = _git_pin()
+    binding = replace(
+        owner_binding(),
+        original=Release(sha(b"original"), pin.source_manifest_sha256),
+    )
+    instance, *_ = host(tmp_path, binding=binding)
+    gen = binding.original_generation
+    instance._legacy_original = LegacyOldOwner(_git_original_observation(gen, pin))
+    instance._manager.observe = lambda: _active_owner_sample(gen)
+    with pytest.raises(NativeManagerUnproved, match="Git/RECORD"):
+        instance.observe()
+
+
+def test_git_original_source_pin_rejected_when_not_bound(tmp_path):
+    instance, legacy, pin = _git_host(tmp_path)
+    values = (
+        replace(pin, git_commit="A" * 40),
+        replace(pin, git_commit="a" * 39),
+        replace(pin, source_manifest_sha256=sha(b"different source")),
+        replace(pin, installed_record_sha256="not-a-sha"),
+    )
+    for bad in values:
+        with pytest.raises(ValueError, match="original fixed host owner binding"):
+            AF227OwnerFixedHost(
+                binding=instance._binding, manager=instance._manager,
+                files=instance._files, custody=instance._custody,
+                loaded=instance._loaded, normal_profile=instance._normal_profile,
+                authority=instance._f35, side_factory=instance._side_factory,
+                legacy_original=legacy, original_git_source_pin=bad,
+            )
+
+
+@pytest.mark.parametrize("profile", ["held", "ready", "normal"])
+def test_git_original_evidence_never_falls_back_for_candidate(tmp_path, profile):
+    instance, legacy, _pin = _git_host(tmp_path)
+    binding = instance._binding
+    gen = Generation(binding.original_generation.boot, 24400, 99123)
+    instance._manager.observe = lambda: _active_owner_sample(gen)
+    phase = {
+        "held": (binding.candidate.selector_digest, binding.receipt_digest),
+        "ready": (binding.promotion.ready.selector_digest, binding.promotion.receipt_digest),
+        "normal": (
+            instance._normal_profile.release.selector_digest,
+            instance._normal_profile.custody_receipt_digest,
+        ),
+    }
+    selector, receipt = phase[profile]
+    instance._custody.sample = AF227NativeDiskObservation(
+        operation=binding.operation, profile=profile, selector_digest=selector,
+        custody=CustodyProof(CustodyState.CANDIDATE, receipt),
+    )
+    with pytest.raises(AssertionError, match="loaded process"):
+        instance.observe()
+    assert legacy.calls == 0

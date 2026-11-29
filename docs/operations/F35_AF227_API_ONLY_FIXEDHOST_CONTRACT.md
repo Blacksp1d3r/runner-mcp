@@ -209,6 +209,34 @@ loopback health. The existing FixedHost repeats manager and native custody
 readbacks around that evidence. The resulting artifact digest means
 **installed pinned wheel**, not independently witnessed imported Python code.
 
+### Historical Original installed directly from Git (no retained wheel)
+
+The earlier wheel-based observation remains unchanged for actual pinned
+wheel installs. Some historical Original installations were installed directly
+from pinned Git sources without retaining the built wheel. In that **separate**
+case the owner must supply an immutable `AF227OriginalGitSourcePin` containing
+an exact 40-character Git commit, a 64-character AF227 domain-separated
+source manifest SHA256 of the independently pinned Git package subtree, and
+independent installed RECORD SHA256. The AF227 source reader reconstructs
+this tree from ALL installed Git source blobs and checks exact subtree identity.
+Its digest is computed as `sha256(b"af227/git-original-source-manifest/v1\0"
++ bytes.fromhex(original_git_package_tree_sha1))` (binary concatenation).
+This is NOT the F35 TSV audit-file SHA256, nor a wheel digest. The existing
+`Binding.original.artifact_digest` must equal this AF227 source digest.
+The owner-only `inspect_original`
+returns the distinct `AF227LegacyOriginalGitSourceObservation` with the exact
+same pins, current real `Generation`, `readiness=ready`, and evidence scope
+`legacy-original-process-git-source-record/v1`. All package source blobs
+must be checked against the pinned original Git subtree and installed RECORD,
+with actual console script,
+executable/argv, UID, manager/PID/startticks and live listener, before and after
+health. A missing Git manifest, an altered single file, absent owner evidence
+or mismatched pin is an unproved Original, not a wheel fallback.
+
+The immutable source digest in `Observation.artifact_digest` means **disk source
+matched exact independent Git blobs**, not historical in-memory imported-code
+proof. AF227 separately owns the genuine owner-local read-only producer.
+
 This weaker path is never used for `held`, `ready`, or `normal`, even if
 their headers are absent. For new candidates `inspect_loaded` must still
 prove actual process generation, imported-code and module-origin digests,

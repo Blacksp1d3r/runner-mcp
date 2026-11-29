@@ -131,7 +131,7 @@ def test_p_then_n_same_ready_process_no_restart_or_stop():
     assert gate.calls == [Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY]
 
 
-@pytest.mark.parametrize("request,plan", [
+@pytest.mark.parametrize("phase_request,plan", [
     (P_REQUEST, None),
     (N_REQUEST, None),
     (N_REQUEST, P_PLAN),
@@ -141,8 +141,8 @@ def test_p_then_n_same_ready_process_no_restart_or_stop():
     (P_REQUEST, replace(P_PLAN, ready_receipt_digest=BINDING.receipt_digest)),
     (P_REQUEST, replace(P_PLAN, ready_outcome=Outcome("HOLD", "unknown", True))),
 ])
-def test_missing_or_invalid_owner_evidence_cannot_invoke_native_actor(request, plan):
-    host = NativeHost(P_SAMPLE if request.phase is Phase.CONFIRM_NORMAL_POLICY else BEFORE)
+def test_missing_or_invalid_owner_evidence_cannot_invoke_native_actor(phase_request, plan):
+    host = NativeHost(P_SAMPLE if phase_request.phase is Phase.CONFIRM_NORMAL_POLICY else BEFORE)
     gate = OnceAuthority()
     result = run(host, gate, request, plan)
     assert result.state == "BLOCKED" and result.attempted is False

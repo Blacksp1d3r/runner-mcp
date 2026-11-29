@@ -14,12 +14,23 @@ from types import SimpleNamespace
 import pytest
 
 from runner_mcp.bounded_maintenance_executor import (
-    Binding, CustodyProof, CustodyState, Generation, NormalPolicyProfile,
-    Observation, Phase, Promotion, Release, Request,
+    Binding,
+    CustodyProof,
+    CustodyState,
+    Generation,
+    NormalPolicyProfile,
+    Observation,
+    Phase,
+    Promotion,
+    Release,
+    Request,
 )
 from runner_mcp.f35_af227_native_fixedhost import (
-    AF227NativeDiskObservation, AF227OwnerFixedHost, GuardedAF227PhaseAuthority,
-    NativeManagerUnproved, bind_existing_af227_file_effects,
+    AF227NativeDiskObservation,
+    AF227OwnerFixedHost,
+    GuardedAF227PhaseAuthority,
+    NativeManagerUnproved,
+    bind_existing_af227_file_effects,
 )
 from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd
 
@@ -74,7 +85,7 @@ class EffectAuthority:
                 authority.calls += 1
                 if authority.deny_after is not None and authority.calls >= authority.deny_after:
                     raise RuntimeError("original F35 JIT revalidation denied")
-                return None
+                # No action is performed by a successful guard check.
 
         return action(Guard())
 

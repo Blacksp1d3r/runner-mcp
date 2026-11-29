@@ -149,3 +149,81 @@ def test_activation_rejects_broad_storage_permissions(monkeypatch, tmp_path):
             config_dir=config_dir,
             github_token=token,
         ).activate()
+
+
+def test_missing_envfile_cannot_leave_partial_mirror_activation(monkeypatch, tmp_path):
+    """Een ontbrekend bestaand EnvFile stopt vóór de eerste nieuwe map of sleutel."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    (config_dir / "runner-mcp.env").unlink()
+    environment = {"PRESERVED": "yes"}
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="private-file-unavailable",
+    ):
+        subject.FabricRepositoryMirrorActivator(
+            safety=Safety(),
+            environment=environment,
+            config_dir=config_dir,
+            github_token=token,
+        ).activate()
+
+    assert not (config_dir / "repository-mirrors").exists()
+    assert environment == {"PRESERVED": "yes"}
+
+
+def test_unsafe_existing_gitconfig_does_not_write_desired_state(
+    monkeypatch, tmp_path,
+):
+    """Een onveilig bestaand credentialbestand mag geen halve configuratie geven."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    private_dir = config_dir / "repository-mirrors"
+    private_dir.mkdir(mode=0o700)
+    git_config = private_dir / "gitconfig"
+    git_config.write_text("existing-value\n", encoding="utf-8")
+    git_config.chmod(0o644)
+    previous_env = (config_dir / "runner-mcp.env").read_bytes()
+    environment = {}
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="private-file-unsafe",
+    ):
+        subject.FabricRepositoryMirrorActivator(
+            safety=Safety(),
+            environment=environment,
+            config_dir=config_dir,
+            github_token=token,
+        ).activate()
+
+    assert git_config.read_text(encoding="utf-8") == "existing-value\n"
+    assert not (private_dir / "managed-repositories.v1.json").exists()
+    assert (config_dir / "runner-mcp.env").read_bytes() == previous_env
+    assert environment == {}
+
+
+def test_symlinked_desired_state_is_rejected_before_credential_write(
+    monkeypatch, tmp_path,
+):
+    """Een bestaande omleiding van de gewenste toestand blijft onaangeraakt."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    private_dir = config_dir / "repository-mirrors"
+    private_dir.mkdir(mode=0o700)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}\n", encoding="utf-8")
+    outside.chmod(0o600)
+    (private_dir / "managed-repositories.v1.json").symlink_to(outside)
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="private-file-unsafe",
+    ):
+        subject.FabricRepositoryMirrorActivator(
+            safety=Safety(),
+            environment={},
+            config_dir=config_dir,
+            github_token=token,
+        ).activate()
+
+    assert outside.read_text(encoding="utf-8") == "{}\n"
+    assert not (private_dir / "gitconfig").exists()

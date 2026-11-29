@@ -227,3 +227,98 @@ def test_symlinked_desired_state_is_rejected_before_credential_write(
 
     assert outside.read_text(encoding="utf-8") == "{}\n"
     assert not (private_dir / "gitconfig").exists()
+
+
+@pytest.mark.parametrize("failure_phase", ["credential", "envfile"])
+def test_interrupted_activation_can_retry_with_previous_env_untouched(
+    monkeypatch, tmp_path, failure_phase,
+):
+    """Een gedeeltelijke eigen activatie mag herstartbaar zijn zonder tweede dienst."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    original_env = (config_dir / "runner-mcp.env").read_bytes()
+    environment = {"PRESERVED": "yes"}
+    activator = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(),
+        environment=environment,
+        config_dir=config_dir,
+        github_token=token,
+    )
+    original_write = subject._write_private_exact
+    original_merge = subject._merge_private_env
+
+    def interrupt_credential(path, content):
+        if path.name == "gitconfig":
+            raise subject.FabricRepositoryMirrorActivationError(
+                "synthetic-credential-interruption"
+            )
+        original_write(path, content)
+
+    def interrupt_envfile(path, updates):
+        raise subject.FabricRepositoryMirrorActivationError(
+            "synthetic-envfile-interruption"
+        )
+
+    if failure_phase == "credential":
+        monkeypatch.setattr(subject, "_write_private_exact", interrupt_credential)
+    else:
+        monkeypatch.setattr(subject, "_merge_private_env", interrupt_envfile)
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match=f"synthetic-{failure_phase}-interruption",
+    ):
+        activator.activate()
+
+    private_dir = config_dir / "repository-mirrors"
+    assert (private_dir / "managed-repositories.v1.json").is_file()
+    assert (private_dir / "gitconfig").exists() is (failure_phase == "envfile")
+    assert (config_dir / "runner-mcp.env").read_bytes() == original_env
+    assert environment == {"PRESERVED": "yes"}
+
+    monkeypatch.setattr(subject, "_write_private_exact", original_write)
+    monkeypatch.setattr(subject, "_merge_private_env", original_merge)
+    result = activator.activate()
+
+    assert result["activated"] is True
+    assert result["reconcileTriggered"] is False
+    assert token not in json.dumps(result)
+    assert (private_dir / "gitconfig").stat().st_mode & 0o777 == 0o600
+    assert (private_dir / "managed-repositories.v1.json").stat().st_mode & 0o777 == 0o600
+    assert environment["PRESERVED"] == "yes"
+    assert "RUNNER_FABRIC_REPOSITORY_MIRROR_GIT_CONFIG" in environment
+    assert "RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE" in environment
+
+
+def test_failed_atomic_credential_write_removes_temporary_file(
+    monkeypatch, tmp_path,
+):
+    """Een mislukte rename laat geen tijdelijk bestand of env-mutatie achter."""
+    config_dir, token = configure(monkeypatch, tmp_path)
+    previous_env = (config_dir / "runner-mcp.env").read_bytes()
+    environment = {}
+    actual_replace = subject.os.replace
+
+    def deny_gitconfig_replace(source, destination):
+        if Path(destination).name == "gitconfig":
+            raise OSError("sensitive-private-path")
+        return actual_replace(source, destination)
+
+    monkeypatch.setattr(subject.os, "replace", deny_gitconfig_replace)
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="private-file-write-failed",
+    ) as failure:
+        subject.FabricRepositoryMirrorActivator(
+            safety=Safety(),
+            environment=environment,
+            config_dir=config_dir,
+            github_token=token,
+        ).activate()
+
+    private_dir = config_dir / "repository-mirrors"
+    assert not (private_dir / "gitconfig").exists()
+    assert not list(private_dir.glob(".incoming-*"))
+    assert (config_dir / "runner-mcp.env").read_bytes() == previous_env
+    assert environment == {}
+    assert "sensitive-private-path" not in str(failure.value)
+    assert token not in str(failure.value)

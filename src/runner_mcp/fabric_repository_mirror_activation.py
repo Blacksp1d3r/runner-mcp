@@ -102,20 +102,28 @@ class FabricRepositoryMirrorActivator:
         # The first IIT source trial needs exactly the fixed AIfordable mirror.
         # The existing default retains all eleven managed repositories.  Never
         # accept a repository name, path, or scope from the caller.
-        desired_state = _DESIRED_STATE
-        if first_iit_source_only:
-            first = [
-                entry for entry in _DESIRED_STATE["repositories"]
-                if entry["repository"] == "Blacksp1d3r/AIfordable"
-            ]
-            if len(first) != 1:
-                raise FabricRepositoryMirrorActivationError(
-                    "mirror-activation-scope-invalid"
-                )
-            desired_state = {
-                "schemaVersion": _DESIRED_STATE["schemaVersion"],
-                "repositories": first,
-            }
+        first = [
+            entry for entry in _DESIRED_STATE["repositories"]
+            if entry["repository"] == "Blacksp1d3r/AIfordable"
+        ]
+        if len(first) != 1:
+            raise FabricRepositoryMirrorActivationError(
+                "mirror-activation-scope-invalid"
+            )
+        first_desired_state = {
+            "schemaVersion": _DESIRED_STATE["schemaVersion"],
+            "repositories": first,
+        }
+        first_content = (
+            json.dumps(
+                first_desired_state,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            )
+            + "\n"
+        )
+        desired_state = first_desired_state if first_iit_source_only else _DESIRED_STATE
         desired_content = (
             json.dumps(
                 desired_state,
@@ -125,14 +133,17 @@ class FabricRepositoryMirrorActivator:
             )
             + "\n"
         )
-        if first_iit_source_only and desired_file.exists():
+        if desired_file.exists():
             try:
                 existing_content = desired_file.read_text(encoding="utf-8")
             except (OSError, UnicodeError) as exc:
                 raise FabricRepositoryMirrorActivationError(
                     "private-file-unavailable"
                 ) from exc
-            if existing_content != desired_content:
+            if (
+                first_iit_source_only and existing_content != desired_content
+                or not first_iit_source_only and existing_content == first_content
+            ):
                 raise FabricRepositoryMirrorActivationError(
                     "mirror-activation-existing-scope-conflict"
                 )

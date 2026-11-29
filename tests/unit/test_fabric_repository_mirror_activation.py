@@ -405,3 +405,34 @@ def test_first_iit_activation_rejects_non_boolean_scope(
             github_token=token,
         ).activate(first_iit_source_only=invalid)
     assert not (config_dir / "repository-mirrors").exists()
+
+
+def test_first_iit_source_denies_implicit_full_set_expansion(
+    monkeypatch, tmp_path,
+):
+    config_dir, token = configure(monkeypatch, tmp_path)
+    environment = {"PRESERVED": "yes"}
+    actor = subject.FabricRepositoryMirrorActivator(
+        safety=Safety(),
+        environment=environment,
+        config_dir=config_dir,
+        github_token=token,
+    )
+    actor.activate(first_iit_source_only=True)
+    private = config_dir / "repository-mirrors"
+    desired = private / "managed-repositories.v1.json"
+    previous_state = desired.read_bytes()
+    previous_credential = (private / "gitconfig").read_bytes()
+    previous_env = (config_dir / "runner-mcp.env").read_bytes()
+
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="mirror-activation-existing-scope-conflict",
+    ):
+        actor.activate()
+
+    assert desired.read_bytes() == previous_state
+    assert len(json.loads(desired.read_text(encoding="utf-8"))["repositories"]) == 1
+    assert (private / "gitconfig").read_bytes() == previous_credential
+    assert (config_dir / "runner-mcp.env").read_bytes() == previous_env
+    assert environment["PRESERVED"] == "yes"

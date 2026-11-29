@@ -701,6 +701,8 @@ def _post_p_recovery_plan_valid(
         and plan.publication is not None
         and type(plan.publication) is NormalPublicationEvidence
         and _digest(plan.publication_receipt_digest)
+        and type(plan.ready_outcome) is Outcome
+        and _observation(plan.ready_outcome.after)
         and _generation(plan.ready_outcome.after.generation)
         and request.retired == plan.ready_outcome.after.generation
     ):

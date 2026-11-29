@@ -25,6 +25,8 @@ class Phase(Enum):
     STOP_HELD_FOR_PROMOTION = "stop-held-for-promotion"
     START_READY_CANDIDATE = "start-ready-candidate"
     STOP_READY_CANDIDATE = "stop-ready-candidate"
+    PUBLISH_NORMAL_POLICY = "publish-normal-policy"
+    CONFIRM_NORMAL_POLICY = "confirm-normal-policy"
     RESTORE_ORIGINAL = "restore-original"
 
 
@@ -189,6 +191,14 @@ class FixedHost(Protocol):
     def select_original(self) -> None:
         """Recover the exact retained preimage, including pending-only custody."""
         ...
+    def observe_policy(self) -> PolicySample:
+        """Read the already-owned native effective policy and process observation."""
+        ...
+
+    def publish_normal_policy(self) -> None:
+        """Publish only the prebound Normal disk profile, without reload or restart."""
+        ...
+
     def reload_manager(self) -> None: ...
     def start(self) -> None: ...
 
@@ -491,6 +501,23 @@ class NormalConfirmationEvidence:
     readback: PolicySample
 
 
+@dataclass(frozen=True, slots=True)
+class NormalPolicyPhasePlan:
+    """Owner-private existing Ready/P receipts; Fabric must authenticate them.
+
+    This is not a lease, publication grant or user-controllable phase input.
+    For N, publication and its exact role-local receipt must be recovered
+    from the existing durable owner record, not synthesized from live state.
+    """
+
+    profile: NormalPolicyProfile
+    ready_request: Request
+    ready_outcome: Outcome
+    ready_receipt_digest: str
+    publication: NormalPublicationEvidence | None = None
+    publication_receipt_digest: str | None = None
+
+
 def _af227_role_receipt_is_distinct(
     binding: Binding, profile: NormalPolicyProfile, receipt: object,
 ) -> bool:
@@ -609,6 +636,48 @@ def af227_normal_policy_evidence_matches(
     )
 
 
+def _normal_phase_plan_valid(
+    binding: Binding, request: Request, plan: object,
+) -> bool:
+    """Structural admission only. The existing Fabric issuer owns authenticity."""
+    if not (
+        type(plan) is NormalPolicyPhasePlan
+        and _normal_policy_profile(binding, plan.profile)
+        and binding.listener_required is True
+        and plan.profile.normal_force_restart_empty is True
+        and _af227_role_receipt_is_distinct(binding, plan.profile, plan.ready_receipt_digest)
+        and _valid_request(binding, plan.ready_request)
+        and plan.ready_request.phase is Phase.START_READY_CANDIDATE
+        and _outcome(plan.ready_outcome)
+        and plan.ready_outcome.state == "OBSERVED"
+        and plan.ready_outcome.attempted is True
+        and plan.ready_outcome.reason == "phase-postcondition-proved"
+        and _active(binding, plan.ready_outcome.after, binding.promotion.ready)
+        and request.lineage == plan.ready_request.lineage
+        and request.retired == binding.original_generation
+    ):
+        return False
+    if request.phase is Phase.PUBLISH_NORMAL_POLICY:
+        return (
+            plan.publication is None
+            and plan.publication_receipt_digest is None
+            and request.expected_before == plan.ready_outcome.after
+        )
+    if request.phase is Phase.CONFIRM_NORMAL_POLICY:
+        return (
+            af227_publication_evidence_matches(
+                binding, plan.profile, plan.ready_receipt_digest,
+                plan.ready_request, plan.ready_outcome, plan.publication,
+            )
+            and _af227_role_receipt_is_distinct(
+                binding, plan.profile, plan.publication_receipt_digest,
+            )
+            and plan.publication_receipt_digest != plan.ready_receipt_digest
+            and request.expected_before == plan.publication.published.observation
+        )
+    return False
+
+
 def _valid_request(binding: Binding, request: object) -> bool:
     if (
         type(request) is not Request or not _binding(binding) or not _binding(request.binding)
@@ -619,6 +688,28 @@ def _valid_request(binding: Binding, request: object) -> bool:
         return False
     before, retired = request.expected_before, request.retired
     promotion, lineage = binding.promotion, request.lineage
+    if request.phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY):
+        # P/N are same-process policy changes, never stop/start transitions.
+        # The actual Ready/Normal selector is checked by the owner-bound plan.
+        return (
+            promotion is not None
+            and type(lineage) is PromotionLineage
+            and _generation(lineage.held_generation)
+            and lineage.held_generation != binding.original_generation
+            and lineage.held_generation.boot == binding.original_generation.boot
+            and _digest(lineage.prior_receipt_digest)
+            and retired == binding.original_generation
+            and _observation(before)
+            and before.target == binding.target and before.manager == binding.manager
+            and before.boot == binding.original_generation.boot
+            and _generation(before.generation)
+            and before.generation not in (retired, lineage.held_generation)
+            and before.artifact_digest == promotion.ready.artifact_digest
+            and before.cgroup_empty is False
+            and before.listener == ("owned" if binding.listener_required else "absent")
+            and before.pending_jobs == 0 and before.unit_loaded is True
+            and before.state == "active" and before.readiness == "ready"
+        )
     promotion_phase = request.phase in (
         Phase.STOP_HELD_FOR_PROMOTION, Phase.START_READY_CANDIDATE,
         Phase.STOP_READY_CANDIDATE,
@@ -697,17 +788,103 @@ class BoundedMaintenanceExecutor:
         binding: Binding,
         host: FixedHost,
         authority: FabricPhaseAuthority | None = None,
+        normal_plan: NormalPolicyPhasePlan | None = None,
     ) -> None:
         if not _binding(binding):
             raise ValueError("invalid private maintenance binding")
         self._binding = binding
         self._host = host
         self._authority = authority
+        self._normal_plan = normal_plan
+
+    def _execute_normal_phase(
+        self, request: Request, before: Observation,
+        check_guard: Callable[[], None], mutate: Callable[[Callable[[], None]], None],
+    ) -> Outcome:
+        """Effectful P/N under the same admitted Fabric callback as other phases.
+
+        The existing owner host supplies native CAS and systemd readback.
+        Publication never reloads; confirmation only reloads, never restarts.
+        Any possible post-effect ambiguity remains HOLD for reconciliation.
+        """
+        binding = self._binding
+        plan = self._normal_plan
+        assert plan is not None and request.lineage is not None
+        if (
+            self._host.generation_absent(request.retired) is not True
+            or self._host.generation_absent(request.lineage.held_generation) is not True
+        ):
+            return Outcome("BLOCKED", "retired-generation-unproved")
+        before_policy = self._host.observe_policy()
+        if not _policy_sample(before_policy) or before_policy.observation != before:
+            return Outcome("BLOCKED", "normal-policy-preimage-unproved")
+        if request.phase is Phase.PUBLISH_NORMAL_POLICY:
+            expected = replace(before_policy, observation=replace(
+                before,
+                selector_digest=plan.profile.release.selector_digest,
+                custody=CustodyProof(
+                    CustodyState.CANDIDATE, plan.profile.custody_receipt_digest,
+                ),
+                need_daemon_reload=True,
+            ))
+            # Check full M -> expected P before touching the native disk selector.
+            if not af227_publication_evidence_matches(
+                binding, plan.profile, plan.ready_receipt_digest,
+                plan.ready_request, plan.ready_outcome,
+                NormalPublicationEvidence(
+                    binding, plan.ready_receipt_digest, before_policy,
+                    expected, expected,
+                ),
+            ):
+                return Outcome("BLOCKED", "normal-policy-ready-unproved")
+            mutate(self._host.publish_normal_policy)
+            published = self._host.observe_policy()
+            readback = self._host.observe_policy()
+            verified = af227_publication_evidence_matches(
+                binding, plan.profile, plan.ready_receipt_digest,
+                plan.ready_request, plan.ready_outcome,
+                NormalPublicationEvidence(
+                    binding, plan.ready_receipt_digest, before_policy,
+                    published, readback,
+                ),
+            )
+            after = published
+        else:
+            # Existing authenticated owner must supply real P receipt, not
+            # infer it from the already-published Normal selector.
+            if before_policy != plan.publication.published:
+                return Outcome("BLOCKED", "normal-policy-publication-unproved")
+            mutate(self._host.reload_manager)
+            confirmed = self._host.observe_policy()
+            readback = self._host.observe_policy()
+            verified = af227_normal_policy_evidence_matches(
+                binding, plan.profile, plan.ready_receipt_digest,
+                plan.ready_request, plan.ready_outcome,
+                plan.publication_receipt_digest, plan.publication,
+                NormalConfirmationEvidence(
+                    binding, plan.publication_receipt_digest,
+                    before_policy, confirmed, readback,
+                ),
+            )
+            after = confirmed
+        if (
+            not verified
+            or self._host.generation_absent(request.retired) is not True
+            or self._host.generation_absent(request.lineage.held_generation) is not True
+        ):
+            return Outcome("HOLD", "native-policy-postcondition-unproved", True)
+        check_guard()
+        return Outcome("OBSERVED", "phase-postcondition-proved", True, after.observation)
 
     def execute(self, request: Request) -> Outcome:
         binding = self._binding
         if not _valid_request(binding, request):
             return Outcome("BLOCKED", "invalid-phase-binding")
+        if (
+            request.phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY)
+            and not _normal_phase_plan_valid(binding, request, self._normal_plan)
+        ):
+            return Outcome("BLOCKED", "normal-policy-owner-unavailable")
         if self._authority is None:
             return Outcome("BLOCKED", "fabric-authority-unavailable")
 
@@ -744,9 +921,32 @@ class BoundedMaintenanceExecutor:
                     if not _valid_request(
                         binding, replace(request, expected_before=before)
                     ) or before != request.expected_before:
-                        receipt = Outcome("BLOCKED", "preimage-drift")
+                        # C3: Normal is already published on disk but Ready
+                        # vanished before N. Retain the same Fabric operation
+                        # for owner reconciliation; do NOT restart Normal here.
+                        if (
+                            request.phase is Phase.CONFIRM_NORMAL_POLICY
+                            and self._normal_plan is not None
+                            and _observation(before)
+                            and before.selector_digest
+                            == self._normal_plan.profile.release.selector_digest
+                            and before.generation is None
+                            and before.cgroup_empty is True
+                            and before.listener == "absent"
+                            and before.state == "inactive"
+                        ):
+                            receipt = Outcome(
+                                "HOLD", "post-publication-ready-generation-lost",
+                            )
+                        else:
+                            receipt = Outcome("BLOCKED", "preimage-drift")
                         return receipt
                     phase = request.phase
+                    if phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY):
+                        receipt = self._execute_normal_phase(
+                            request, before, check_guard, mutate,
+                        )
+                        return receipt
                     stop = phase in (
                         Phase.STOP_ORIGINAL, Phase.STOP_CANDIDATE,
                         Phase.STOP_HELD_FOR_PROMOTION, Phase.STOP_READY_CANDIDATE,

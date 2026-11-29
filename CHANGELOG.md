@@ -1,3 +1,19 @@
+## 0.1.213 — #341 native P/N policy actions (SOURCE ONLY)
+
+- Extend the existing bounded maintenance executor with separately admitted
+  P (publish the prebound Normal disk selector) and N (reload/read back the
+  same Ready process with Normal effective policy). No stop/restart on P or N.
+- Reuse the existing AF227 M/P/N structural receipt validators and exact
+  owner-held Ready/P lineage; require the existing Fabric once-only callback,
+  guard and phase receipt before any host effect. No new controller, updater,
+  lease database, MCP tool, service or third-party package.
+- Focused synthetic P/N/C3, changed-process, fence-loss and uncertain-effect
+  regressions; no production host binding or physical authorization claimed.
+  A stopped Ready process after P retains reconciliation HOLD; never
+  automatically restart from a published Normal disk profile.
+
+---
+
 ## 0.1.193 — #520 root-context probe without PID1 ptrace (SOURCE ONLY)
 
 - Fix the existing host-root executor's `root_context` rejection: check the current process's namespace against Linux's reserved initial user-namespace inode instead of dereferencing `/proc/1/ns/user`, which may require CAP_SYS_PTRACE under the existing narrowed capability set.

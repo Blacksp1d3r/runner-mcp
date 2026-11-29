@@ -30,7 +30,7 @@ from runner_mcp.f35_af227_native_fixedhost import (
     AF227OwnerFixedHost,
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
-    bind_existing_af227_file_effects,
+    bind_existing_af227_file_side,
 )
 from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd
 
@@ -124,6 +124,16 @@ class StagedFiles:
         )
 
 
+class RealDisposableSide:
+    def __init__(self, files, operation, held):
+        self.files = files
+        self.operation = operation
+        self.held = held
+
+    def select_candidate(self):
+        self.files.publish_held(self.operation, self.held)
+
+
 def host(tmp_path, *, authority=None, files=None, sample=None):
     binding = owner_binding()
     if sample is None:
@@ -151,7 +161,9 @@ def host(tmp_path, *, authority=None, files=None, sample=None):
         binding=binding, manager=manager, files=files,
         custody=DiskReader(sample), loaded=LoadedReader(),
         normal_profile=profile, authority=authority,
-        effects_factory=lambda **_kwargs: None,
+        side_factory=lambda **kwargs: RealDisposableSide(
+            kwargs["files"], kwargs["operation"], kwargs["held_receipt_sha256"],
+        ),
     )
     return instance, files, authority
 
@@ -262,11 +274,13 @@ def test_owner_private_factory_never_fakes_missing_af_package(monkeypatch):
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", refuse_af)
-    with pytest.raises(NativeManagerUnproved, match="actor unavailable"):
-        bind_existing_af227_file_effects(
+    with pytest.raises(NativeManagerUnproved, match="file side unavailable"):
+        bind_existing_af227_file_side(
             files=object(), operation="original-owner-test-1",
+            reader=None,
+            original_receipt_sha256=sha(b"original"),
+            held_receipt_sha256=sha(b"held"),
             ready_receipt_sha256=sha(b"ready"),
             normal_receipt_sha256=sha(b"normal"),
-            original_recovery_sha256=sha(b"original"),
             current_c3_phase_receipt=lambda: sha(b"impossible"),
         )

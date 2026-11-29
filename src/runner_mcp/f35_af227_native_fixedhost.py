@@ -67,6 +67,81 @@ class AF227NativeCustodyReader(Protocol):
         ...
 
 
+class AF227VerifiedCustodyAdapter:
+    """Bridge the *real* AF227 NativeCustody into the existing FixedHost shape.
+
+    NativeCustody.selector_digest is the ORIGINAL symlink ancestry, not the
+    active Held/Ready/Normal drop-in. The AF reader separately checks the
+    exact bytes, inode, hardlinks and receipts for its authenticated phase.
+    """
+
+    def __init__(self, native_reader: object, *, original_receipt_sha256: str):
+        if not _sha(original_receipt_sha256):
+            raise ValueError("original recovery receipt digest unavailable")
+        self.native_reader = native_reader
+        self._original_sha = original_receipt_sha256
+
+    def inspect_state(self, operation: str) -> AF227NativeDiskObservation:
+        try:
+            from aifordable_api.af227_e8_native_custody import (
+                E8NativeCustodyReader,
+                NativeCustody,
+            )
+            from aifordable_api.af227_e8_native_files import (
+                HELD_HASH,
+                NORMAL_HASH,
+                READY_HASH,
+            )
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 native custody reader unavailable") from exc
+        if type(self.native_reader) is not E8NativeCustodyReader:
+            raise NativeManagerUnproved("native reader is not the original AF227 type")
+        result = self.native_reader.observe(operation, self._original_sha)
+        if (
+            type(result) is not NativeCustody
+            or not _sha(result.receipt_digest)
+            or result.original_receipt_digest != self._original_sha
+            or not _sha(result.selector_digest)
+        ):
+            raise NativeManagerUnproved("native Original release and custody unavailable")
+        native_phase = result.phase
+        match native_phase:
+            case "original":
+                profile = "original"
+                selector = result.selector_digest
+                custody = CustodyProof(CustodyState.ORIGINAL, self._original_sha)
+                roles = (None, None, None)
+            case "original-prepared":
+                profile = "original"
+                selector = result.selector_digest
+                custody = CustodyProof(CustodyState.PREPARED, self._original_sha)
+                roles = (None, None, None)
+            case "held":
+                profile = "held"
+                selector = HELD_HASH
+                # AF actor verifies Held's receipt separately while the
+                # original owner-retained rollback receipt stays immutable.
+                custody = CustodyProof(CustodyState.CANDIDATE, self._original_sha)
+                roles = (result.receipt_digest, None, None)
+            case "ready":
+                profile = "ready"
+                selector = READY_HASH
+                custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
+                roles = (None, result.receipt_digest, None)
+            case "normal":
+                profile = "normal"
+                selector = NORMAL_HASH
+                custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
+                roles = (None, None, result.receipt_digest)
+            case _:
+                raise NativeManagerUnproved("unknown AF227 native disk phase")
+        return AF227NativeDiskObservation(
+            operation=operation, profile=profile, selector_digest=selector,
+            custody=custody, held_receipt_sha256=roles[0],
+            ready_receipt_sha256=roles[1], normal_receipt_sha256=roles[2],
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class AF227LoadedOwnerObservation:
     """Bound externally to the actual original process, imported e8 code and wheel.

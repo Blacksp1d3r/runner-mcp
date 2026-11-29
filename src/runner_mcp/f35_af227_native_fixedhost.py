@@ -337,7 +337,7 @@ class AF227OwnerFixedHost(FixedHost):
         staged = self._files.prepare_ready_from_held(
             self._binding.operation, self._held_sha,
         )
-        digest = _receipt(staged, "READY_PENDING_FROM_HELD")
+        digest = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
         self._phase(Phase.START_READY_CANDIDATE)
         _receipt(
             self._files.publish_ready_from_held(self._binding.operation, digest),

@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 import pytest
-
 from test_af227_publication_confirmation import (
     P_RECEIPT,
     P_SAMPLE,

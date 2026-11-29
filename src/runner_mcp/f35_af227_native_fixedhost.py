@@ -16,11 +16,24 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .bounded_maintenance_executor import (
-    Binding, CustodyProof, CustodyState, FabricPhaseAuthority, FixedHost,
-    Generation, NormalPolicyProfile, Observation, Outcome, Phase, PhaseGuard, PolicySample, Request,
+    Binding,
+    CustodyProof,
+    CustodyState,
+    FabricPhaseAuthority,
+    FixedHost,
+    Generation,
+    NormalPolicyProfile,
+    Observation,
+    Outcome,
+    Phase,
+    PhaseGuard,
+    PolicySample,
+    Request,
 )
 from .f35_original_api_native_manager import (
-    NativeManagerUnproved, OriginalOwnerUserSystemd, OwnerSystemdSample,
+    NativeManagerUnproved,
+    OriginalOwnerUserSystemd,
+    OwnerSystemdSample,
 )
 
 _HEX = frozenset("0123456789abcdef")
@@ -122,7 +135,9 @@ def bind_existing_af227_file_effects(
     """
     try:
         from aifordable_api.af227_e8_native_files import (
-            E8FixedHostFileEffects, E8NativeFiles, E8OwnerFixedHostBinding,
+            E8FixedHostFileEffects,
+            E8NativeFiles,
+            E8OwnerFixedHostBinding,
         )
     except ImportError as exc:
         raise NativeManagerUnproved("original AF227 native actor unavailable") from exc

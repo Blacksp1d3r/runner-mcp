@@ -1,3 +1,24 @@
+## 0.1.214 — #341 distinct C3 post-P original recovery (SOURCE ONLY)
+
+- Extend the existing bounded maintenance executor with two distinct private
+  post-publication phases: stop the *still-running Ready process* after P
+  and restore the retained Original after Ready is independently absent.
+- Reuse AF227's already validated M→P owner evidence and exact P role-local
+  receipt. The recovery effect is explicitly delegated to the existing AF227
+  owner's post-P native CAS, **not** to its pre-publication cancel or a generic
+  selector write. The Fabric issuer must separately admit each once-only
+  recovery phase; its standalone SQLite reference is not an execution permit.
+- No automatic service restart, recovery, or repeat after an ambiguous effect.
+  Recovery only occurs on an explicitly admitted request; Native CAS, active
+  Original serving identity, real F35 lease/witness and physical requester ACK
+  remain operational integration gates, not claims made by the new tests.
+- Synthetic proof covers C3 loss of Ready after P, normal-policy preimage
+  mismatch, no authority, wrong receipt, stop/recovery/reload/start ambiguity,
+  selector drift and callback replay. No new service, controller, scheduler,
+  updater, datastore, port or dependency.
+
+---
+
 ## 0.1.213 — #341 native P/N policy actions (SOURCE ONLY)
 
 - Extend the existing bounded maintenance executor with separately admitted

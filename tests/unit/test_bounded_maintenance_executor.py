@@ -356,7 +356,7 @@ def test_unreconciled_pending_after_restore_refuses_start():
 
 
 @pytest.mark.parametrize("phase", [Phase.START_CANDIDATE, Phase.RESTORE_ORIGINAL])
-@pytest.mark.parametrize("drift", ["no-op", "wrong-custody", "no-reload-required"])
+@pytest.mark.parametrize("drift", ["no-op", "wrong-custody", "active-process"])
 def test_selector_native_disk_proof_refuses_reload_after_incomplete_cas(phase, drift):
     before = (
         replace(stopped(ORIGINAL), custody=prepared())
@@ -378,7 +378,10 @@ def test_selector_native_disk_proof_refuses_reload_after_incomplete_cas(phase, d
                 custody=CustodyProof(CustodyState.CANDIDATE, "0" * 64),
             )
         else:
-            chosen = replace(chosen, need_daemon_reload=False)
+            chosen = replace(
+                chosen, generation=NEW, artifact_digest=release.artifact_digest,
+                listener="owned", cgroup_empty=False, state="active", readiness="ready",
+            )
         host.state = chosen
 
     if phase is Phase.START_CANDIDATE:
@@ -389,6 +392,21 @@ def test_selector_native_disk_proof_refuses_reload_after_incomplete_cas(phase, d
     assert result.state == "HOLD" and result.attempted is True
     assert result.reason == "pre-reload-native-selector-unproved"
     assert host.calls == [action_name]
+
+
+def test_reconciled_original_pending_custody_does_not_require_reload_needed_flag():
+    host, authority = Host(replace(stopped(ORIGINAL), custody=prepared())), Authority()
+    host.absent.add(OLD)
+
+    def same_bytes_reconciled():
+        host.calls.append("select-original")
+        # Native custody repaired, but actual unit bytes did not change.
+        host.state = stopped(ORIGINAL)
+
+    host.select_original = same_bytes_reconciled
+    result = run(host, authority, Phase.RESTORE_ORIGINAL, OLD)
+    assert result.state == "OBSERVED"
+    assert host.calls == ["select-original", "reload", "start"]
 
 
 def test_selector_native_disk_proof_requires_two_stable_readbacks():

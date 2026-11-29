@@ -1,3 +1,9 @@
+## 0.1.223 — #341 C3 native systemd implicit re-load (SOURCE ONLY)
+
+- Correct the original-owner post-P C3 readback for the demonstrated Linux user-systemd case in which Native Original CAS implicitly loads the retained original unit. Require exact prebound maintenance policy, Restart=no, original custody and selector, absent PID/cgroup/port, unchanged restart counter, no pending jobs and stable double-readback before guarded manager reload and start. Retain HOLD on every other state; no new phase authority, updater or dependency.
+- On existing isolated Incus VM, exact AF227 native file CAS + F35 fsynced phase authority + real user-systemd PID/startticks, cgroup and :8010 chain confirmed **C3 OBSERVED**, restored new test Original process and terminal test-result/ACK. The installed executable and SQL issuer are explicit test doubles, NOT actual original/e8 wheel/RECORD or SQL production qualification. Original active .200/API/SQL services unchanged. Remaining AF227 #227 release/wheel and F35 #1400 SQL admission independent.
+- Regression coverage: specific systemd auto-load Normal+Original success and exact-policy/job/restart-counter refusal, plus retained negative C3 cases. Official CI exact-head acceptance required before merge or release.
+
 ## 0.1.222 — #341 authentic F35 durable observed-phase receipt bridge (SOURCE ONLY)
 
 - Reuse the existing F35 manual owner's `observed_phase_receipt(request)`

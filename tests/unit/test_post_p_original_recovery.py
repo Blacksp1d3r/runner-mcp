@@ -254,3 +254,82 @@ def test_duplicate_callback_never_repeats_post_p_recovery():
     out = run(host, gate, RESTORE_REQUEST)
     assert out.state == "HOLD" and out.attempted
     assert host.calls == ["recover-post-p", "reload", "start"]
+
+
+class AutoReloadingPostPHost(NativePostPHost):
+    """Bounded fake of systemd implicitly applying changed unit files on effects."""
+
+    def __init__(self, *, drift=None):
+        super().__init__()
+        self.drift = drift
+
+    def stop(self):
+        super().stop()
+        sample = replace(
+            self.sample,
+            observation=replace(self.sample.observation, need_daemon_reload=False),
+            effective_restart="on-failure",
+            policy_digest=PROFILE.normal_policy_digest,
+        )
+        if self.drift == "wrong-normal-policy":
+            sample = replace(sample, policy_digest="f" * 64)
+        self.sample = sample
+
+    def recover_published_normal(self):
+        super().recover_published_normal()
+        obs = replace(self.sample.observation, need_daemon_reload=False)
+        sample = replace(
+            self.sample, observation=obs, effective_restart="no",
+            policy_digest=PROFILE.maintenance_policy_digest,
+        )
+        if self.drift == "wrong-original-policy":
+            sample = replace(sample, policy_digest="f" * 64)
+        elif self.drift == "normal-restart-remains":
+            sample = replace(sample, effective_restart="on-failure")
+        elif self.drift == "pending-original-job":
+            sample = replace(
+                sample, observation=replace(sample.observation, pending_jobs=1),
+            )
+        elif self.drift == "restart-counter-changed":
+            sample = replace(sample, restart_count=sample.restart_count + 1)
+        self.sample = sample
+
+
+def test_systemd_autoloads_both_normal_and_original_c3():
+    """The tested Linux user-systemd path may auto-load both published policies."""
+    host, gate = AutoReloadingPostPHost(), OnceAuthority()
+    stop = run(host, gate, STOP_REQUEST)
+    assert stop.state == "OBSERVED"
+    assert host.sample.effective_restart == "on-failure"
+    assert not host.sample.observation.need_daemon_reload
+    actual_c3 = replace(RESTORE_REQUEST, expected_before=stop.after)
+    restored = run(host, gate, actual_c3)
+    assert restored == Outcome(
+        "OBSERVED", "phase-postcondition-proved", True, host.observe(),
+    )
+    assert restored.after.generation == RESTORED
+    assert restored.after.custody == CustodyProof(
+        CustodyState.ORIGINAL, BINDING.receipt_digest,
+    )
+    assert host.calls == ["stop", "recover-post-p", "reload", "start"]
+
+
+@pytest.mark.parametrize("drift", [
+    "wrong-original-policy", "normal-restart-remains",
+    "pending-original-job", "restart-counter-changed",
+])
+def test_systemd_autoloaded_original_drift_refuses_c3_start(drift):
+    host, gate = AutoReloadingPostPHost(drift=drift), OnceAuthority()
+    stop = run(host, gate, STOP_REQUEST)
+    assert stop.state == "OBSERVED"
+    actual_c3 = replace(RESTORE_REQUEST, expected_before=stop.after)
+    result = run(host, gate, actual_c3)
+    assert result == Outcome("HOLD", "recovery-original-disk-unproved", True)
+    assert host.calls == ["stop", "recover-post-p"]
+
+
+def test_wrong_autoloaded_normal_policy_refuses_stop_acceptance():
+    host, gate = AutoReloadingPostPHost(drift="wrong-normal-policy"), OnceAuthority()
+    result = run(host, gate, STOP_REQUEST)
+    assert result == Outcome("HOLD", "post-p-stop-unproved", True)
+    assert host.calls == ["stop"]

@@ -727,7 +727,9 @@ def _post_p_recovery_plan_valid(
         published, generation=None, artifact_digest=None, listener="absent",
         cgroup_empty=True, state="inactive", readiness="not-running",
     )
-    return request.expected_before == stopped
+    return request.expected_before in (
+        stopped, replace(stopped, need_daemon_reload=False),
+    )
 
 
 def _valid_request(binding: Binding, request: object) -> bool:
@@ -755,7 +757,13 @@ def _valid_request(binding: Binding, request: object) -> bool:
             and before.target == binding.target and before.manager == binding.manager
             and before.boot == binding.original_generation.boot
             and before.unit_loaded is True and before.pending_jobs == 0
-            and before.need_daemon_reload is True
+            and (
+                before.need_daemon_reload is True
+                or (
+                    request.phase is Phase.RESTORE_ORIGINAL_AFTER_P
+                    and before.need_daemon_reload is False
+                )
+            )
             and (
                 (
                     request.phase is Phase.STOP_PUBLISHED_NORMAL
@@ -984,35 +992,38 @@ class BoundedMaintenanceExecutor:
         if not _policy_sample(before_policy) or before_policy.observation != before:
             return Outcome("BLOCKED", "recovery-native-preimage-unproved")
         expected_p = plan.publication.published
+        # Real systemd may load the already-published Normal drop-in as the
+        # unit stops, without an explicit daemon-reload from this executor.
+        # Both outcomes require exactly the same absent PID/cgroup/listener;
+        # the reloaded variant must match the PREBOUND Normal policy digest.
+        stopped_observation = replace(
+            expected_p.observation, generation=None, artifact_digest=None,
+            listener="absent", cgroup_empty=True,
+            state="inactive", readiness="not-running",
+        )
+        expected_stopped = replace(expected_p, observation=stopped_observation)
+        stopped_autoreloaded = replace(
+            expected_stopped,
+            observation=replace(stopped_observation, need_daemon_reload=False),
+            effective_restart="on-failure",
+            policy_digest=plan.profile.normal_policy_digest,
+        )
         if request.phase is Phase.STOP_PUBLISHED_NORMAL:
             if before_policy != expected_p:
                 return Outcome("BLOCKED", "recovery-published-policy-unproved")
             mutate(self._host.stop)
             observed = self._host.observe_policy()
             readback = self._host.observe_policy()
-            expected_stopped = replace(
-                expected_p, observation=replace(
-                    before, generation=None, artifact_digest=None,
-                    listener="absent", cgroup_empty=True,
-                    state="inactive", readiness="not-running",
-                ),
-            )
             if (
-                observed != expected_stopped or readback != expected_stopped
+                observed not in (expected_stopped, stopped_autoreloaded)
+                or readback != observed
                 or self._host.generation_absent(ready) is not True
             ):
                 return Outcome("HOLD", "post-p-stop-unproved", True)
             check_guard()
             return Outcome("OBSERVED", "phase-postcondition-proved", True, observed.observation)
 
-        expected_stopped = replace(
-            expected_p, observation=replace(
-                expected_p.observation, generation=None, artifact_digest=None,
-                listener="absent", cgroup_empty=True,
-                state="inactive", readiness="not-running",
-            ),
-        )
-        if before_policy != expected_stopped:
+        if before_policy not in (expected_stopped, stopped_autoreloaded):
             return Outcome("BLOCKED", "recovery-published-stop-unproved")
         # Only the prebound AF227 native post-P CAS may replace the selector.
         # The generic pre-P cancel/recover operation cannot handle this state.
@@ -1026,15 +1037,30 @@ class BoundedMaintenanceExecutor:
                 before,
                 selector_digest=binding.original.selector_digest,
                 custody=CustodyProof(CustodyState.ORIGINAL, binding.receipt_digest),
+                # If stop auto-loaded Normal, deleting that drop-in MUST make
+                # the cached systemd Normal policy stale before C3 reload.
+                need_daemon_reload=True,
             ),
+        )
+        # The native Original CAS may itself cause systemd to auto-load the
+        # restored unit, exactly as STOP can auto-load published Normal.
+        # Accept only the pinned maintenance policy and its Restart=no
+        # preimage; a mismatched/stale policy remains HOLD before restart.
+        auto_original_disk = replace(
+            expected_original_disk,
+            observation=replace(
+                expected_original_disk.observation, need_daemon_reload=False,
+            ),
+            effective_restart="no",
+            policy_digest=plan.profile.maintenance_policy_digest,
         )
         disk = self._host.observe_policy()
         disk_readback = self._host.observe_policy()
         if (
             not _policy_sample(disk)
             or not _policy_sample(disk_readback)
-            or disk != expected_original_disk
-            or disk_readback != expected_original_disk
+            or disk not in (expected_original_disk, auto_original_disk)
+            or disk_readback != disk
             or self._host.generation_absent(ready) is not True
         ):
             return Outcome("HOLD", "recovery-original-disk-unproved", True)

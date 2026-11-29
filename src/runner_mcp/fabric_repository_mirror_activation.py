@@ -202,11 +202,6 @@ class FabricRepositoryMirrorActivator:
 
         self.environment.update(bindings)
 
-        for path in (_INVENTORY_ROOT, _MIRROR_ROOT):
-            _require_private_dir(path, require_writable=True)
-        for path in (desired_file, git_config, env_file):
-            _require_private_file(path)
-
         return {
             "schemaVersion": "runner-mcp/fabric-repository-mirror-activation/v1",
             "activated": True,

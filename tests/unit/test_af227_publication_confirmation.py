@@ -183,11 +183,36 @@ def test_publication_receipt_alias_refused_before_equality():
     ))
 
 
-@pytest.mark.parametrize("receipt", [BINDING.receipt_digest, BINDING.promotion.receipt_digest,
-                                      PROFILE.custody_receipt_digest])
-def test_ready_phase_receipt_is_not_profile_custody_receipt(receipt):
-    assert not p_matches(replace(PUBLICATION, prior_ready_receipt_digest=receipt),
-                         ready_receipt=receipt)
+AF227_NATIVE_PIN_ALIASES = [
+    BINDING.plan_digest,
+    BINDING.original.selector_digest,
+    BINDING.original.artifact_digest,
+    BINDING.candidate.selector_digest,
+    BINDING.candidate.artifact_digest,
+    BINDING.receipt_digest,
+    BINDING.promotion.ready.selector_digest,
+    BINDING.promotion.ready.artifact_digest,
+    BINDING.promotion.receipt_digest,
+    PROFILE.release.selector_digest,
+    PROFILE.release.artifact_digest,
+    PROFILE.custody_receipt_digest,
+    PROFILE.maintenance_policy_digest,
+    PROFILE.normal_policy_digest,
+]
+
+
+@pytest.mark.parametrize("receipt", AF227_NATIVE_PIN_ALIASES)
+def test_ready_phase_receipt_is_not_native_profile_pin(receipt):
+    publication = replace(PUBLICATION, prior_ready_receipt_digest=receipt)
+    assert not p_matches(publication, ready_receipt=receipt)
+    assert not n_matches(publication, ready_receipt=receipt)
+
+
+@pytest.mark.parametrize("receipt", AF227_NATIVE_PIN_ALIASES)
+def test_publication_phase_receipt_is_not_native_profile_pin(receipt):
+    confirmation = replace(CONFIRMATION, prior_publication_receipt_digest=receipt)
+    assert p_matches()
+    assert not n_matches(confirmation=confirmation, p_receipt=receipt)
 
 
 def test_af227_cannot_change_required_listener_to_absence():

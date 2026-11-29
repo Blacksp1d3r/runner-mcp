@@ -138,24 +138,68 @@ class FabricRepositoryMirrorActivator:
                     "mirror-activation-existing-scope-conflict"
                 )
 
-        _ensure_private_child_dir(private_dir, self.config_dir)
-        _write_private_exact(desired_file, desired_content)
+        # Byte-exact private preimages allow rollback of caught write failures.
+        # This is not a crash-atomic transaction across three files.
+        private_dir_preexisting = private_dir.exists()
+        previous: dict[Path, bytes | None] = {}
+        for path in (desired_file, git_config, env_file):
+            try:
+                previous[path] = path.read_bytes() if path.exists() else None
+            except OSError as exc:
+                raise FabricRepositoryMirrorActivationError(
+                    "private-activation-preimage-unavailable"
+                ) from exc
 
-        encoded = base64.b64encode(
-            f"x-access-token:{token}".encode()
-        ).decode("ascii")
-        git_config_content = (
-            '[http "https://github.com/"]\n'
-            f"\textraHeader = AUTHORIZATION: basic {encoded}\n"
-        )
-        _write_private_exact(git_config, git_config_content)
+        attempted: list[Path] = []
+        try:
+            _ensure_private_child_dir(private_dir, self.config_dir)
+            attempted.append(desired_file)
+            _write_private_exact(desired_file, desired_content)
 
-        bindings = {
-            **{key: str(path) for key, path in _ENV_BINDINGS.items()},
-            "RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE": str(desired_file),
-            "RUNNER_FABRIC_REPOSITORY_MIRROR_GIT_CONFIG": str(git_config),
-        }
-        _merge_private_env(env_file, bindings)
+            encoded = base64.b64encode(
+                f"x-access-token:{token}".encode()
+            ).decode("ascii")
+            git_config_content = (
+                '[http "https://github.com/"]\n'
+                f"\textraHeader = AUTHORIZATION: basic {encoded}\n"
+            )
+            attempted.append(git_config)
+            _write_private_exact(git_config, git_config_content)
+
+            bindings = {
+                **{key: str(path) for key, path in _ENV_BINDINGS.items()},
+                "RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE": str(desired_file),
+                "RUNNER_FABRIC_REPOSITORY_MIRROR_GIT_CONFIG": str(git_config),
+            }
+            attempted.append(env_file)
+            _merge_private_env(env_file, bindings)
+
+            for path in (_INVENTORY_ROOT, _MIRROR_ROOT):
+                _require_private_dir(path, require_writable=True)
+            for path in (desired_file, git_config, env_file):
+                _require_private_file(path)
+        except Exception:
+            # Restore only this call's files. Never delete a preexisting private
+            # directory or recursively remove unrelated content.
+            try:
+                for path in reversed(attempted):
+                    before = previous[path]
+                    if before is None:
+                        if path.exists() or path.is_symlink():
+                            _require_private_file(path)
+                            path.unlink()
+                            _fsync_dir(path.parent)
+                    else:
+                        _write_private_exact(path, before)
+                if not private_dir_preexisting and private_dir.exists():
+                    private_dir.rmdir()  # fail rather than remove unknown files
+                    _fsync_dir(self.config_dir)
+            except Exception as exc:
+                raise FabricRepositoryMirrorActivationError(
+                    "mirror-activation-rollback-unavailable"
+                ) from exc
+            raise
+
         self.environment.update(bindings)
 
         for path in (_INVENTORY_ROOT, _MIRROR_ROOT):
@@ -249,21 +293,20 @@ def _require_private_file(path: Path) -> None:
         raise FabricRepositoryMirrorActivationError("private-file-unsafe")
 
 
-def _write_private_exact(path: Path, content: str) -> None:
+def _write_private_exact(path: Path, content: str | bytes) -> None:
+    encoded = content.encode("utf-8") if isinstance(content, str) else content
     if path.exists() or path.is_symlink():
         if path.is_symlink():
             raise FabricRepositoryMirrorActivationError("private-file-unsafe")
         _require_private_file(path)
         try:
-            current = path.read_text(encoding="utf-8")
+            current = path.read_bytes()
         except OSError as exc:
             raise FabricRepositoryMirrorActivationError(
                 "private-file-unavailable"
             ) from exc
-        if current == content:
+        if current == encoded:
             return
-
-    encoded = content.encode("utf-8")
     fd, raw = tempfile.mkstemp(prefix=".incoming-", dir=path.parent)
     temp = Path(raw)
     try:

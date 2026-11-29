@@ -187,39 +187,43 @@ class AF227LegacyOriginalObservation:
 
 
 @dataclass(frozen=True, slots=True)
-class AF227GitOriginalPin:
-    """Independent owner pins for an actual Git-installed Original only.
+class AF227OriginalGitSourcePin:
+    """Independent owner pins for a historical Git-installed Original only.
 
-    `source_artifact_sha256` is the AF227 producer's domain-separated digest
-    of exact pinned historical Git package-subtree and installed RECORD;
-    this digest is never a wheel or imported-code identity.
+    The manifest SHA256 is the AF227-owner-defined domain-separated digest
+    of the independently pinned exact Git package subtree (all source blobs),
+    NOT the F35 audit TSV hash, a wheel, or imported-code digest. Installed
+    RECORD is pinned separately. The reader checks all actual source bytes.
     """
 
-    source_artifact_sha256: str
+    git_commit: str
+    source_manifest_sha256: str
     installed_record_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
-class AF227LegacyGitOriginalObservation:
-    """Old Original Git-subtree + installed RECORD proof, never wheel proof.
+class AF227LegacyOriginalGitSourceObservation:
+    """Owner-verified old Git source/installed RECORD, never a wheel claim.
 
-    The genuine AF227 owner reader independently verifies all exact Git
-    package source bytes, installed RECORD and script, process executable,
-    owner, manager/generation, original listening socket and healthy HTTP.
-    The old process lacks new imported-code witness headers.
+    The AF227 producer must independently check the complete pinned Git
+    package subtree against every installed .py, RECORD and the entry script,
+    executable,
+    owner, exact generation, original manager, listener and healthy response.
+    This is not attestation of resident Python code objects in memory.
     """
 
     generation: Generation
-    source_artifact_sha256: str
+    git_commit: str
+    source_manifest_sha256: str
     installed_record_sha256: str
     readiness: str
-    evidence_scope: str  # exactly legacy-original-process-git-record/v1
+    evidence_scope: str  # exactly legacy-original-process-git-source-record/v1
 
 
 class AF227LegacyOriginalReader(Protocol):
     def inspect_original(
         self, generation: Generation,
-    ) -> AF227LegacyOriginalObservation | AF227LegacyGitOriginalObservation:
+    ) -> AF227LegacyOriginalObservation | AF227LegacyOriginalGitSourceObservation:
         """Read-only, owner-authenticated old Original provenance evidence."""
         ...
 
@@ -397,7 +401,7 @@ class AF227OwnerFixedHost(FixedHost):
         authority: AuthenticatedC3PhaseAuthority,
         side_factory: AF227SideFactory = bind_existing_af227_file_side,
         legacy_original: AF227LegacyOriginalReader | None = None,
-        original_git_source_pin: AF227GitOriginalPin | None = None,
+        original_git_source_pin: AF227OriginalGitSourcePin | None = None,
     ):
         if (
             type(binding) is not Binding
@@ -409,10 +413,13 @@ class AF227OwnerFixedHost(FixedHost):
             or (legacy_original is not None
                 and not callable(getattr(legacy_original, "inspect_original", None)))
             or (original_git_source_pin is not None and (
-                type(original_git_source_pin) is not AF227GitOriginalPin
-                or not _sha(original_git_source_pin.source_artifact_sha256)
+                type(original_git_source_pin) is not AF227OriginalGitSourcePin
+                or type(original_git_source_pin.git_commit) is not str
+                or len(original_git_source_pin.git_commit) != 40
+                or any(c not in _HEX for c in original_git_source_pin.git_commit)
+                or not _sha(original_git_source_pin.source_manifest_sha256)
                 or not _sha(original_git_source_pin.installed_record_sha256)
-                or original_git_source_pin.source_artifact_sha256
+                or original_git_source_pin.source_manifest_sha256
                 != binding.original.artifact_digest
                 or legacy_original is None
             ))
@@ -581,25 +588,24 @@ class AF227OwnerFixedHost(FixedHost):
                     ):
                         raise NativeManagerUnproved("legacy Original wheel evidence unproved")
                     artifact = original.installed_wheel_sha256
-                elif type(original) is AF227LegacyGitOriginalObservation:
-                    # Historical Original was installed directly from Git.
-                    # AF227 independently pins its exact Git package subtree
-                    # and RECORD then domain-separates the source artifact;
-                    # neither an installed RECORD nor a wheel is fabricated.
+                elif type(original) is AF227LegacyOriginalGitSourceObservation:
+                    # Git-installed Original has NO original wheel. Do not
+                    # reinterpret an installed RECORD as a fictional wheel.
                     pin = self._original_git_source_pin
                     if (
-                        type(pin) is not AF227GitOriginalPin
+                        type(pin) is not AF227OriginalGitSourcePin
                         or original.generation != manager.generation
-                        or original.source_artifact_sha256 != pin.source_artifact_sha256
+                        or original.git_commit != pin.git_commit
+                        or original.source_manifest_sha256 != pin.source_manifest_sha256
                         or original.installed_record_sha256 != pin.installed_record_sha256
-                        or original.source_artifact_sha256
+                        or original.source_manifest_sha256
                         != self._binding.original.artifact_digest
                         or original.readiness != "ready"
                         or original.evidence_scope
-                        != "legacy-original-process-git-record/v1"
+                        != "legacy-original-process-git-source-record/v1"
                     ):
                         raise NativeManagerUnproved("legacy Original Git/RECORD evidence unproved")
-                    artifact = original.source_artifact_sha256
+                    artifact = original.source_manifest_sha256
                 else:
                     raise NativeManagerUnproved("legacy Original evidence type unproved")
                 if self._manager.observe() != manager or self._disk() != disk:

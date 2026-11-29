@@ -211,25 +211,31 @@ readbacks around that evidence. The resulting artifact digest means
 
 ### Historical Original installed directly from Git (no retained wheel)
 
-The previous wheel-based observation remains unchanged for genuine retained
-wheel installs. For a separately verified Git-source installation, AF227's
-owner reader computes the original package Git-subtree OID from every installed
-Python source after validating the installed RECORD; it checks the exact
-independently pinned original subtree, RECORD, console script, owner process,
-manager and healthy listener twice. AF227 then derives one domain-separated
-`source_artifact_sha256` from that original subtree and RECORD, NOT from any
-wheel or imported in-memory code. The historical source Git commit and source
-blob comparison are AF227-owned preconditions, not inferred by FixedHost.
+The earlier wheel-based observation remains unchanged for actual pinned
+wheel installs. Some historical Original installations were installed directly
+from pinned Git sources without retaining the built wheel. In that **separate**
+case the owner must supply an immutable `AF227OriginalGitSourcePin` containing
+an exact 40-character Git commit, a 64-character AF227 domain-separated
+source manifest SHA256 of the independently pinned Git package subtree, and
+independent installed RECORD SHA256. The AF227 source reader reconstructs
+this tree from ALL installed Git source blobs and checks exact subtree identity.
+Its digest is computed as `sha256(b"af227/git-original-source-manifest/v1\0"
++ bytes.fromhex(original_git_package_tree_sha1))` (binary concatenation).
+This is NOT the F35 TSV audit-file SHA256, nor a wheel digest. The existing
+`Binding.original.artifact_digest` must equal this AF227 source digest.
+The owner-only `inspect_original`
+returns the distinct `AF227LegacyOriginalGitSourceObservation` with the exact
+same pins, current real `Generation`, `readiness=ready`, and evidence scope
+`legacy-original-process-git-source-record/v1`. All package source blobs
+must be checked against the pinned original Git subtree and installed RECORD,
+with actual console script,
+executable/argv, UID, manager/PID/startticks and live listener, before and after
+health. A missing Git manifest, an altered single file, absent owner evidence
+or mismatched pin is an unproved Original, not a wheel fallback.
 
-`AF227OwnerFixedHost` must be injected with an immutable
-`AF227GitOriginalPin(source_artifact_sha256, installed_record_sha256)`, where
-`Binding.original.artifact_digest` is exactly the source artifact SHA256.
-Only a canonical `AF227LegacyGitOriginalObservation` may authenticate this
-Original-only mode, with the exact generation, both independent digests,
-`ready`, and `legacy-original-process-git-record/v1` scope. The existing
-FixedHost repeats manager and authentic native custody/selector readbacks.
-Unexpected data or absent pins refuse admission, without attempting a wheel
-fallback. This path never claims historical in-memory imported-code proof.
+The immutable source digest in `Observation.artifact_digest` means **disk source
+matched exact independent Git blobs**, not historical in-memory imported-code
+proof. AF227 separately owns the genuine owner-local read-only producer.
 
 This weaker path is never used for `held`, `ready`, or `normal`, even if
 their headers are absent. For new candidates `inspect_loaded` must still

@@ -2,9 +2,9 @@
 
 - Keep the previous immutable wheel/RECORD Original reader intact, and add an
   explicitly separate Git-subtree/installed-RECORD evidence type and pin.
-  AF227 independently verifies all historical Git source blobs and RECORD,
-  domain-separating both into a source artifact digest. The Original release
-  identity and separately pinned installed RECORD must match exactly.
+  AF227 checks the exact original 138 Git package blobs, derives its domain-
+  separated source manifest digest and independently verifies installed RECORD;
+  that source digest, Git commit and RECORD match immutable owner pins.
   There is no invented historical wheel and no imported-code claim.
 - Require unchanged original generation, owner manager, native selector and
   custody double readback. Held/Ready/Normal continue to require the strict

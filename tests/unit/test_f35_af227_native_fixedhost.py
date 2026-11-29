@@ -28,10 +28,10 @@ from runner_mcp.bounded_maintenance_executor import (
     Request,
 )
 from runner_mcp.f35_af227_native_fixedhost import (
-    AF227GitOriginalPin,
-    AF227LegacyGitOriginalObservation,
+    AF227LegacyOriginalGitSourceObservation,
     AF227LegacyOriginalObservation,
     AF227NativeDiskObservation,
+    AF227OriginalGitSourcePin,
     AF227OwnerFixedHost,
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
@@ -726,18 +726,19 @@ def test_legacy_reader_is_opt_in_and_never_guessed(tmp_path):
 # real in-memory code; AF227's owner process reader is separately responsible
 # for comparing the complete Git blob manifest with installed RECORD bytes.
 def _git_pin():
-    return AF227GitOriginalPin(
-        source_artifact_sha256=sha(b"domain-separated-git-subtree-plus-record"),
+    return AF227OriginalGitSourcePin(
+        git_commit="a" * 40,
+        source_manifest_sha256=sha(b"exact-reviewed-138-git-blobs-manifest"),
         installed_record_sha256=sha(b"independently-pinned-installed-record"),
     )
 
 
 def _git_original_observation(generation, pin):
-    return AF227LegacyGitOriginalObservation(
-        generation=generation,
-        source_artifact_sha256=pin.source_artifact_sha256,
+    return AF227LegacyOriginalGitSourceObservation(
+        generation=generation, git_commit=pin.git_commit,
+        source_manifest_sha256=pin.source_manifest_sha256,
         installed_record_sha256=pin.installed_record_sha256,
-        readiness="ready", evidence_scope="legacy-original-process-git-record/v1",
+        readiness="ready", evidence_scope="legacy-original-process-git-source-record/v1",
     )
 
 
@@ -746,7 +747,7 @@ def _git_host(tmp_path):
     binding = owner_binding()
     binding = replace(
         binding, original=replace(
-            binding.original, artifact_digest=pin.source_artifact_sha256,
+            binding.original, artifact_digest=pin.source_manifest_sha256,
         ),
     )
     base, _files, _authority = host(tmp_path, binding=binding)
@@ -769,7 +770,7 @@ def test_exact_pinned_git_original_before_stop_and_after_c3(tmp_path):
     from runner_mcp.bounded_maintenance_executor import _active
     first = instance.observe()
     assert _active(binding, first, binding.original)
-    assert first.artifact_digest == pin.source_artifact_sha256
+    assert first.artifact_digest == pin.source_manifest_sha256
     assert first.readiness == "ready"
     assert first.custody.state is CustodyState.ORIGINAL
 
@@ -778,12 +779,12 @@ def test_exact_pinned_git_original_before_stop_and_after_c3(tmp_path):
     second = instance.observe()
     assert _active(binding, second, binding.original)
     assert second.generation != first.generation
-    assert second.artifact_digest == pin.source_artifact_sha256
+    assert second.artifact_digest == pin.source_manifest_sha256
     assert legacy.calls == 2
 
 
 @pytest.mark.parametrize("changed", [
-    "source-artifact", "source-artifact-invalid", "installed-record", "readiness",
+    "git-commit", "source-manifest", "installed-record", "readiness",
     "evidence-scope", "generation", "wheel-substitution", "unknown-type",
 ])
 def test_historical_git_original_cannot_be_spoofed(tmp_path, changed):
@@ -793,16 +794,16 @@ def test_historical_git_original_cannot_be_spoofed(tmp_path, changed):
     instance._manager.observe = lambda: _active_owner_sample(gen)
     actual = legacy.result
     replacements = {
-        "source-artifact": lambda: replace(actual, source_artifact_sha256=sha(b"wrong")),
-        "source-artifact-invalid": lambda: replace(actual, source_artifact_sha256="invalid"),
+        "git-commit": lambda: replace(actual, git_commit="b" * 40),
+        "source-manifest": lambda: replace(actual, source_manifest_sha256=sha(b"wrong")),
         "installed-record": lambda: replace(actual, installed_record_sha256=sha(b"wrong")),
         "readiness": lambda: replace(actual, readiness="held"),
         "evidence-scope": lambda: replace(actual, evidence_scope="legacy-original-process-wheel-record/v1"),
         "generation": lambda: replace(actual, generation=Generation(gen.boot, 1234, 99)),
         "wheel-substitution": lambda: _legacy_observation(gen, binding),
         "unknown-type": lambda: SimpleNamespace(
-            generation=gen,
-            source_artifact_sha256=pin.source_artifact_sha256,
+            generation=gen, git_commit=pin.git_commit,
+            source_manifest_sha256=pin.source_manifest_sha256,
             installed_record_sha256=pin.installed_record_sha256,
             readiness="ready", evidence_scope=actual.evidence_scope,
         ),
@@ -816,7 +817,7 @@ def test_git_provenance_unpinned_is_never_accepted(tmp_path):
     pin = _git_pin()
     binding = replace(
         owner_binding(),
-        original=Release(sha(b"original"), pin.source_artifact_sha256),
+        original=Release(sha(b"original"), pin.source_manifest_sha256),
     )
     instance, *_ = host(tmp_path, binding=binding)
     gen = binding.original_generation
@@ -829,8 +830,9 @@ def test_git_provenance_unpinned_is_never_accepted(tmp_path):
 def test_git_original_source_pin_rejected_when_not_bound(tmp_path):
     instance, legacy, pin = _git_host(tmp_path)
     values = (
-        replace(pin, source_artifact_sha256="Z" * 64),
-        replace(pin, source_artifact_sha256=sha(b"different source")),
+        replace(pin, git_commit="A" * 40),
+        replace(pin, git_commit="a" * 39),
+        replace(pin, source_manifest_sha256=sha(b"different source")),
         replace(pin, installed_record_sha256="not-a-sha"),
     )
     for bad in values:

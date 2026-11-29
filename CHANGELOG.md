@@ -1,3 +1,17 @@
+## 0.1.226 — #341 historical Git-installed Original proof (SOURCE ONLY)
+
+- Keep the previous immutable wheel/RECORD Original reader intact, and add an
+  explicitly separate Git-blob-manifest/installed-RECORD evidence type and pin.
+  The pinned source manifest digest is the Original release identity; source
+  Git commit and installed RECORD must match separate immutable owner pins.
+  There is no invented historical wheel and no imported-code claim.
+- Require unchanged original generation, owner manager, native selector and
+  custody double readback. Held/Ready/Normal continue to require the strict
+  candidate loaded-code/wheel/four-header witness; no legacy fallback.
+- Source-only coordination with AF227 owner. Live admission still requires the
+  genuine AF227 source producer plus F35 host/candidate/SQL authority; no
+  service restart, installer, database mutation or new updater here.
+
 ## 0.1.225 — #341 separate legacy Original process/RECORD witness from new loaded-code proof (SOURCE ONLY)
 
 - Allow one explicitly injected, independently verified legacy Original

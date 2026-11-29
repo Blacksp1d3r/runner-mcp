@@ -186,9 +186,42 @@ class AF227LegacyOriginalObservation:
     evidence_scope: str  # exactly legacy-original-process-wheel-record/v1
 
 
+@dataclass(frozen=True, slots=True)
+class AF227OriginalGitSourcePin:
+    """Independent owner pins for a historical Git-installed Original only.
+
+    The manifest digest represents exact reviewed path/Git-blob inventory,
+    NOT a wheel or in-process loaded-code digest. RECORD is a separate pin.
+    """
+
+    git_commit: str
+    source_manifest_sha256: str
+    installed_record_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class AF227LegacyOriginalGitSourceObservation:
+    """Owner-verified old Git source/installed RECORD, never a wheel claim.
+
+    The AF227 producer must compare the full pinned Git source manifest to
+    every installed .py and installed RECORD, the entry script, executable,
+    owner, exact generation, original manager, listener and healthy response.
+    This is not attestation of resident Python code objects in memory.
+    """
+
+    generation: Generation
+    git_commit: str
+    source_manifest_sha256: str
+    installed_record_sha256: str
+    readiness: str
+    evidence_scope: str  # exactly legacy-original-process-git-source-record/v1
+
+
 class AF227LegacyOriginalReader(Protocol):
-    def inspect_original(self, generation: Generation) -> AF227LegacyOriginalObservation:
-        """Read-only, owner-authenticated immutable Original process/RECORD."""
+    def inspect_original(
+        self, generation: Generation,
+    ) -> AF227LegacyOriginalObservation | AF227LegacyOriginalGitSourceObservation:
+        """Read-only, owner-authenticated old Original provenance evidence."""
         ...
 
 
@@ -365,6 +398,7 @@ class AF227OwnerFixedHost(FixedHost):
         authority: AuthenticatedC3PhaseAuthority,
         side_factory: AF227SideFactory = bind_existing_af227_file_side,
         legacy_original: AF227LegacyOriginalReader | None = None,
+        original_git_source_pin: AF227OriginalGitSourcePin | None = None,
     ):
         if (
             type(binding) is not Binding
@@ -375,6 +409,17 @@ class AF227OwnerFixedHost(FixedHost):
             or not callable(getattr(loaded, "inspect_loaded", None))
             or (legacy_original is not None
                 and not callable(getattr(legacy_original, "inspect_original", None)))
+            or (original_git_source_pin is not None and (
+                type(original_git_source_pin) is not AF227OriginalGitSourcePin
+                or type(original_git_source_pin.git_commit) is not str
+                or len(original_git_source_pin.git_commit) != 40
+                or any(c not in _HEX for c in original_git_source_pin.git_commit)
+                or not _sha(original_git_source_pin.source_manifest_sha256)
+                or not _sha(original_git_source_pin.installed_record_sha256)
+                or original_git_source_pin.source_manifest_sha256
+                != binding.original.artifact_digest
+                or legacy_original is None
+            ))
         ):
             raise ValueError("original fixed host owner binding unavailable")
         self._binding = binding
@@ -383,6 +428,7 @@ class AF227OwnerFixedHost(FixedHost):
         self._custody = custody
         self._loaded = loaded
         self._legacy_original = legacy_original
+        self._original_git_source_pin = original_git_source_pin
         self._normal_profile = normal_profile
         self._f35 = authority
         self._side_factory = side_factory
@@ -525,22 +571,42 @@ class AF227OwnerFixedHost(FixedHost):
                 # in-process identity headers. This is NOT a loaded-code claim.
                 # Never route Held/Ready/Normal through this compatibility port.
                 original = self._legacy_original.inspect_original(manager.generation)
-                if (
-                    type(original) is not AF227LegacyOriginalObservation
-                    or original.generation != manager.generation
-                    or original.installed_wheel_sha256
-                    != self._binding.original.artifact_digest
-                    or not _sha(original.installed_wheel_sha256)
-                    or original.readiness != "ready"
-                    or original.evidence_scope
-                    != "legacy-original-process-wheel-record/v1"
-                    or self._manager.observe() != manager
-                    or self._disk() != disk
-                ):
-                    raise NativeManagerUnproved(
-                        "legacy Original process/installed RECORD unproved"
-                    )
-                artifact = original.installed_wheel_sha256
+                if type(original) is AF227LegacyOriginalObservation:
+                    # Existing historical *wheel* contract, unchanged.
+                    if (
+                        self._original_git_source_pin is not None
+                        or original.generation != manager.generation
+                        or original.installed_wheel_sha256
+                        != self._binding.original.artifact_digest
+                        or not _sha(original.installed_wheel_sha256)
+                        or original.readiness != "ready"
+                        or original.evidence_scope
+                        != "legacy-original-process-wheel-record/v1"
+                    ):
+                        raise NativeManagerUnproved("legacy Original wheel evidence unproved")
+                    artifact = original.installed_wheel_sha256
+                elif type(original) is AF227LegacyOriginalGitSourceObservation:
+                    # Git-installed Original has NO original wheel. Do not
+                    # reinterpret an installed RECORD as a fictional wheel.
+                    pin = self._original_git_source_pin
+                    if (
+                        type(pin) is not AF227OriginalGitSourcePin
+                        or original.generation != manager.generation
+                        or original.git_commit != pin.git_commit
+                        or original.source_manifest_sha256 != pin.source_manifest_sha256
+                        or original.installed_record_sha256 != pin.installed_record_sha256
+                        or original.source_manifest_sha256
+                        != self._binding.original.artifact_digest
+                        or original.readiness != "ready"
+                        or original.evidence_scope
+                        != "legacy-original-process-git-source-record/v1"
+                    ):
+                        raise NativeManagerUnproved("legacy Original Git/RECORD evidence unproved")
+                    artifact = original.source_manifest_sha256
+                else:
+                    raise NativeManagerUnproved("legacy Original evidence type unproved")
+                if self._manager.observe() != manager or self._disk() != disk:
+                    raise NativeManagerUnproved("legacy Original manager/custody drift")
                 readiness = "ready"
             else:
                 # New candidates ALWAYS require actual imported code/origin

@@ -209,6 +209,28 @@ loopback health. The existing FixedHost repeats manager and native custody
 readbacks around that evidence. The resulting artifact digest means
 **installed pinned wheel**, not independently witnessed imported Python code.
 
+### Historical Original installed directly from Git (no retained wheel)
+
+The earlier wheel-based observation remains unchanged for actual pinned
+wheel installs. Some historical Original installations were installed directly
+from pinned Git sources without retaining the built wheel. In that **separate**
+case the owner must supply an immutable `AF227OriginalGitSourcePin` containing
+an exact 40-character Git commit, 64-character SHA256 of the reviewed full
+Git-blob path manifest, and independent installed RECORD SHA256. The existing
+`Binding.original.artifact_digest` must equal that manifest SHA256; it never
+impersonates an installed wheel digest. The owner-only `inspect_original`
+returns the distinct `AF227LegacyOriginalGitSourceObservation` with the exact
+same pins, current real `Generation`, `readiness=ready`, and evidence scope
+`legacy-original-process-git-source-record/v1`. All manifest entries must be
+checked against Git and the installed source/RECORD, with actual console script,
+executable/argv, UID, manager/PID/startticks and live listener, before and after
+health. A missing Git manifest, an altered single file, absent owner evidence
+or mismatched pin is an unproved Original, not a wheel fallback.
+
+The immutable source digest in `Observation.artifact_digest` means **disk source
+matched exact independent Git blobs**, not historical in-memory imported-code
+proof. AF227 separately owns the genuine owner-local read-only producer.
+
 This weaker path is never used for `held`, `ready`, or `normal`, even if
 their headers are absent. For new candidates `inspect_loaded` must still
 prove actual process generation, imported-code and module-origin digests,

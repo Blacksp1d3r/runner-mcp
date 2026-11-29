@@ -103,53 +103,55 @@ class AF227NativeFiles(Protocol):
     ) -> object: ...
 
 
-class NativeFileEffects(Protocol):
+class AF227NativeFileSide(Protocol):
+    """The actual existing AF227 E8NativeFixedHostFileSide file operations."""
+
+    def select_candidate(self) -> None: ...
+    def select_ready_candidate(self) -> None: ...
+    def select_original(self) -> None: ...
     def publish_normal_policy(self) -> None: ...
     def recover_published_normal(self) -> None: ...
+    def observe_original_twice(self) -> object: ...
 
 
-class AF227EffectsFactory(Protocol):
-    """Owner-private constructor of the already existing AF227 effects bridge."""
-
+class AF227SideFactory(Protocol):
     def __call__(
-        self, *, files: AF227NativeFiles, operation: str,
-        ready_receipt_sha256: str, normal_receipt_sha256: str,
-        original_recovery_sha256: str, current_c3_phase_receipt: Callable[[], str],
-    ) -> NativeFileEffects:
-        ...
+        self, *, files: AF227NativeFiles, reader: object,
+        operation: str, original_receipt_sha256: str,
+        held_receipt_sha256: str | None,
+        ready_receipt_sha256: str | None,
+        normal_receipt_sha256: str | None,
+        current_c3_phase_receipt: Callable[[], str],
+    ) -> AF227NativeFileSide: ...
 
 
 class AuthenticatedC3PhaseAuthority(FabricPhaseAuthority, Protocol):
     def current_c3_phase_receipt(self, request: Request) -> str: ...
 
 
-def bind_existing_af227_file_effects(
-    *, files: AF227NativeFiles, operation: str,
-    ready_receipt_sha256: str, normal_receipt_sha256: str,
-    original_recovery_sha256: str, current_c3_phase_receipt: Callable[[], str],
-) -> NativeFileEffects:
-    """Use the actual AF227 V3 classes, loaded only by the private owner.
-
-    This lazy import never vendors, rewrites, mimics, or mutates AF227 code.
-    Runner-MCP remains installable without the AIfordable API package.
-    """
+def bind_existing_af227_file_side(
+    *, files: AF227NativeFiles, reader: object,
+    operation: str, original_receipt_sha256: str,
+    held_receipt_sha256: str | None,
+    ready_receipt_sha256: str | None,
+    normal_receipt_sha256: str | None,
+    current_c3_phase_receipt: Callable[[], str],
+) -> AF227NativeFileSide:
+    """Use exact existing AF227 native file effects, not a second actor."""
     try:
-        from aifordable_api.af227_e8_native_files import (
-            E8FixedHostFileEffects,
-            E8NativeFiles,
-            E8OwnerFixedHostBinding,
+        from aifordable_api.af227_e8_native_custody import (
+            E8NativeCustodyReader,
+            E8NativeFixedHostFileSide,
         )
+        from aifordable_api.af227_e8_native_files import E8NativeFiles
     except ImportError as exc:
-        raise NativeManagerUnproved("original AF227 native actor unavailable") from exc
-    if type(files) is not E8NativeFiles:
-        raise NativeManagerUnproved("AF227 original actor type mismatch")
-    binding = E8OwnerFixedHostBinding(
-        operation=operation, ready_receipt_sha256=ready_receipt_sha256,
-        normal_receipt_sha256=normal_receipt_sha256,
-        original_recovery_sha256=original_recovery_sha256,
-    )
-    return E8FixedHostFileEffects(
-        files, binding, current_c3_phase_receipt=current_c3_phase_receipt,
+        raise NativeManagerUnproved("original AF227 native file side unavailable") from exc
+    if type(files) is not E8NativeFiles or type(reader) is not E8NativeCustodyReader:
+        raise NativeManagerUnproved("AF227 original native actor/reader mismatch")
+    return E8NativeFixedHostFileSide(
+        files, reader, operation, original_receipt_sha256,
+        held_receipt_sha256, ready_receipt_sha256, normal_receipt_sha256,
+        current_c3_phase_receipt=current_c3_phase_receipt,
     )
 
 
@@ -229,13 +231,13 @@ class AF227OwnerFixedHost(FixedHost):
         loaded: AF227LoadedOwnerReader,
         normal_profile: NormalPolicyProfile,
         authority: AuthenticatedC3PhaseAuthority,
-        effects_factory: AF227EffectsFactory = bind_existing_af227_file_effects,
+        side_factory: AF227SideFactory = bind_existing_af227_file_side,
     ):
         if (
             type(binding) is not Binding
             or type(manager) is not OriginalOwnerUserSystemd
             or type(normal_profile) is not NormalPolicyProfile
-            or not callable(effects_factory)
+            or not callable(side_factory)
             or not callable(getattr(custody, "inspect_state", None))
             or not callable(getattr(loaded, "inspect_loaded", None))
         ):
@@ -247,11 +249,11 @@ class AF227OwnerFixedHost(FixedHost):
         self._loaded = loaded
         self._normal_profile = normal_profile
         self._f35 = authority
-        self._effects_factory = effects_factory
+        self._side_factory = side_factory
         self._held_sha: str | None = None
         self._ready_sha: str | None = None
         self._normal_sha: str | None = None
-        self._effects: NativeFileEffects | None = None
+        self._side: AF227NativeFileSide | None = None
 
     def executor_authority(self) -> GuardedAF227PhaseAuthority:
         """Pass this wrapper as authority= to the UNMODIFIED executor."""
@@ -392,16 +394,27 @@ class AF227OwnerFixedHost(FixedHost):
             policy_digest=native_policy_digest(after),
         )
 
+    def _build_side(self) -> AF227NativeFileSide:
+        if not _sha(self._held_sha):
+            raise NativeManagerUnproved("durable AF227 Held receipt unavailable")
+        reader = getattr(self._custody, "native_reader", None)
+        return self._side_factory(
+            files=self._files, reader=reader,
+            operation=self._binding.operation,
+            original_receipt_sha256=self._binding.receipt_digest,
+            held_receipt_sha256=self._held_sha,
+            ready_receipt_sha256=self._ready_sha,
+            normal_receipt_sha256=self._normal_sha,
+            current_c3_phase_receipt=self._c3_receipt,
+        )
+
     def select_candidate(self) -> None:
         self._phase(Phase.START_CANDIDATE)
         staged = self._files.prepare_held(self._binding.operation)
-        digest = _receipt(staged, "HELD_PENDING")
+        self._held_sha = _receipt(staged, "HELD_PENDING")
+        self._side = self._build_side()
         self._phase(Phase.START_CANDIDATE)
-        _receipt(
-            self._files.publish_held(self._binding.operation, digest),
-            "HELD_DISK_NOT_MANAGER_PROVEN",
-        )
-        self._held_sha = digest
+        self._side.select_candidate()
 
     def select_ready_candidate(self) -> None:
         self._phase(Phase.START_READY_CANDIDATE)
@@ -410,48 +423,16 @@ class AF227OwnerFixedHost(FixedHost):
         staged = self._files.prepare_ready_from_held(
             self._binding.operation, self._held_sha,
         )
-        digest = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
+        self._ready_sha = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
+        self._side = self._build_side()
         self._phase(Phase.START_READY_CANDIDATE)
-        _receipt(
-            self._files.publish_ready_from_held(self._binding.operation, digest),
-            "READY_DISK_NOT_MANAGER_PROVEN",
-        )
-        self._ready_sha = digest
+        self._side.select_ready_candidate()
 
     def select_original(self) -> None:
         self._phase(Phase.RESTORE_ORIGINAL)
-        disk = self._disk()
-        if disk.profile == "ready":
-            if not _sha(self._ready_sha):
-                raise NativeManagerUnproved("pre-P Ready receipt unavailable")
-            _receipt(
-                self._files.recover_original_before_p(
-                    self._binding.operation, self._ready_sha,
-                ),
-                "ORIGINAL_FILES_RESTORED_MANAGER_UNPROVEN",
-            )
-        elif disk.profile == "held":
-            if not _sha(self._held_sha):
-                raise NativeManagerUnproved("pre-P Held receipt unavailable")
-            _receipt(
-                self._files.recover_original_from_held(
-                    self._binding.operation, self._held_sha,
-                ),
-                "ORIGINAL_FILES_RESTORED_MANAGER_UNPROVEN",
-            )
-        else:
-            raise NativeManagerUnproved("pre-P Original recovery preimage unproved")
-
-    def _build_effects(self) -> NativeFileEffects:
-        if not (_sha(self._ready_sha) and _sha(self._normal_sha)):
-            raise NativeManagerUnproved("native Ready and Normal receipts unavailable")
-        return self._effects_factory(
-            files=self._files, operation=self._binding.operation,
-            ready_receipt_sha256=self._ready_sha,
-            normal_receipt_sha256=self._normal_sha,
-            original_recovery_sha256=self._binding.receipt_digest,
-            current_c3_phase_receipt=self._c3_receipt,
-        )
+        self._side = self._build_side()
+        self._phase(Phase.RESTORE_ORIGINAL)
+        self._side.select_original()
 
     def publish_normal_policy(self) -> None:
         self._phase(Phase.PUBLISH_NORMAL_POLICY)
@@ -462,18 +443,15 @@ class AF227OwnerFixedHost(FixedHost):
             self._binding.receipt_digest,
         )
         self._normal_sha = _receipt(staged, "READY_ACTIVE_NORMAL_PENDING")
-        # The already implemented AF227 bridge performs true file CAS at P.
-        self._effects = self._build_effects()
+        self._side = self._build_side()
         self._phase(Phase.PUBLISH_NORMAL_POLICY)
-        self._effects.publish_normal_policy()
+        self._side.publish_normal_policy()
 
     def recover_published_normal(self) -> None:
         self._phase(Phase.RESTORE_ORIGINAL_AFTER_P)
-        # Do NOT mint or prebind future C3 receipts at P. The AF227 bridge
-        # obtains it from F35's live original callback at actual C3 effect.
-        if self._effects is None:
-            self._effects = self._build_effects()
-        self._effects.recover_published_normal()
+        self._side = self._build_side()
+        self._phase(Phase.RESTORE_ORIGINAL_AFTER_P)
+        self._side.recover_published_normal()
 
     def stop(self) -> None:
         self._phase(

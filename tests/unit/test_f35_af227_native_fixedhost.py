@@ -20,6 +20,7 @@ from runner_mcp.bounded_maintenance_executor import (
     Generation,
     NormalPolicyProfile,
     Observation,
+    Outcome,
     Phase,
     Promotion,
     Release,
@@ -133,6 +134,20 @@ class RealDisposableSide:
     def select_candidate(self):
         self.files.publish_held(self.operation, self.held)
 
+
+    def prepare_normal(self, op: str, ready_sha256: str, original_sha256: str):
+        assert op == "original-owner-test-1"
+        assert ready_sha256 == sha(b"ready-native-receipt")
+        assert original_sha256 == owner_binding().receipt_digest
+        with (self.root / "normal.pending").open("xb") as f:
+            f.write(b"actual-disposable-normal-stage")
+            f.flush()
+            os.fsync(f.fileno())
+        self.writes.append("normal-prepare")
+        return SimpleNamespace(
+            receipt_sha256=sha(b"normal-native-receipt"),
+            disk="READY_ACTIVE_NORMAL_PENDING",
+        )
 
 def host(tmp_path, *, authority=None, files=None, sample=None):
     binding = owner_binding()
@@ -284,3 +299,45 @@ def test_owner_private_factory_never_fakes_missing_af_package(monkeypatch):
             normal_receipt_sha256=sha(b"normal"),
             current_c3_phase_receipt=lambda: sha(b"impossible"),
         )
+
+
+def test_ready_callback_stages_real_file_only_after_verified_ready(tmp_path, monkeypatch):
+    instance, files, authority = host(tmp_path)
+    binding = instance._binding
+    instance._ready_sha = sha(b"ready-native-receipt")
+    expected = Observation(
+        target=binding.target, manager=binding.manager,
+        boot=binding.original_generation.boot,
+        selector_digest=binding.promotion.ready.selector_digest,
+        generation=Generation(binding.original_generation.boot, 24002, 2100),
+        artifact_digest=binding.promotion.ready.artifact_digest,
+        listener="owned", cgroup_empty=False, pending_jobs=0,
+        unit_loaded=True, state="active", readiness="ready",
+        custody=CustodyProof(CustodyState.CANDIDATE, binding.promotion.receipt_digest),
+    )
+    monkeypatch.setattr(instance, "observe", lambda: expected)
+    req = request(binding, Phase.START_READY_CANDIDATE)
+
+    def verified_ready(_guard):
+        assert not (tmp_path / "normal.pending").exists()
+        return Outcome("OBSERVED", "phase-postcondition-proved", True, expected)
+
+    returned = instance.executor_authority().execute_once(req, verified_ready)
+    assert returned.state == "OBSERVED"
+    assert instance.prepared_normal_receipt_sha256() == sha(b"normal-native-receipt")
+    assert (tmp_path / "normal.pending").read_bytes() == b"actual-disposable-normal-stage"
+    assert files.writes == ["normal-prepare"]
+    assert authority.calls >= 5
+    with pytest.raises(NativeManagerUnproved, match="outside exact F35"):
+        instance._stage_normal_after_ready(expected)
+
+
+def test_blocked_ready_cannot_stage_normal(tmp_path):
+    instance, files, _ = host(tmp_path)
+    req = request(instance._binding, Phase.START_READY_CANDIDATE)
+    outcome = instance.executor_authority().execute_once(
+        req, lambda _guard: Outcome("BLOCKED", "no-ready-native", False),
+    )
+    assert outcome.state == "BLOCKED"
+    assert files.writes == []
+    assert list(tmp_path.iterdir()) == []

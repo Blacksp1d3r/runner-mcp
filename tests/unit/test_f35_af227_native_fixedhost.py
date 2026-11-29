@@ -1,0 +1,261 @@
+"""Focused #341 composition checks; NOT AF227 physical P/C3 acceptance.
+
+The real AF227 V3 file actor is imported by the private owner factory; it is
+not mirrored in this public repository. These tests verify the new boundary
+that cannot be covered by AF227's separate native-file test suite.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from runner_mcp.bounded_maintenance_executor import (
+    Binding, CustodyProof, CustodyState, Generation, NormalPolicyProfile,
+    Observation, Phase, Promotion, Release, Request,
+)
+from runner_mcp.f35_af227_native_fixedhost import (
+    AF227NativeDiskObservation, AF227OwnerFixedHost, GuardedAF227PhaseAuthority,
+    NativeManagerUnproved, bind_existing_af227_file_effects,
+)
+from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd
+
+
+def sha(x: bytes) -> str:
+    return hashlib.sha256(x).hexdigest()
+
+
+def owner_binding() -> Binding:
+    gen = Generation("12345678-1234-1234-1234-123456789abc", 24001, 1100)
+    return Binding(
+        operation="original-owner-test-1", owner="first-party", fence=11,
+        topology_revision="topology-v1", plan_digest=sha(b"plan"),
+        target="native-api", manager="owner-unit",
+        original=Release(sha(b"original"), sha(b"old-artifact")),
+        candidate=Release(sha(b"held"), sha(b"e8-artifact")),
+        original_generation=gen, listener_required=True,
+        candidate_readiness="held", receipt_digest=sha(b"original-owner-receipt"),
+        promotion=Promotion(
+            Release(sha(b"ready"), sha(b"e8-artifact")),
+            sha(b"ready-retained-owner-receipt"),
+        ),
+    )
+
+
+class DiskReader:
+    def __init__(self, sample):
+        self.sample = sample
+
+    def inspect_state(self, operation: str):
+        assert operation == "original-owner-test-1"
+        return self.sample
+
+
+class LoadedReader:
+    def inspect_loaded(self, generation):
+        raise AssertionError("should never infer active loaded process identity")
+
+
+class EffectAuthority:
+    def __init__(self, *, deny_after=None):
+        self.calls = 0
+        self.deny_after = deny_after
+        self.native_c3 = 0
+
+    def execute_once(self, request, action):
+        authority = self
+
+        class Guard:
+            def revalidate(self, value):
+                assert value is request
+                authority.calls += 1
+                if authority.deny_after is not None and authority.calls >= authority.deny_after:
+                    raise RuntimeError("original F35 JIT revalidation denied")
+                return None
+
+        return action(Guard())
+
+    def current_c3_phase_receipt(self, request):
+        assert request.phase is Phase.RESTORE_ORIGINAL_AFTER_P
+        self.native_c3 += 1
+        return sha(b"actual-original-f35-c3-reservation")
+
+
+class StagedFiles:
+    """Only for guard regression: real disposable filesystem operations, not AF CAS."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.writes = []
+
+    def prepare_held(self, op: str):
+        assert op == "original-owner-test-1"
+        stage = self.root / "held.pending"
+        with stage.open("xb") as f:
+            f.write(b"real-disposable-file-stage")
+            f.flush()
+            os.fsync(f.fileno())
+        self.writes.append("prepare")
+        return SimpleNamespace(
+            receipt_sha256=sha(b"held-native-receipt"), disk="HELD_PENDING",
+        )
+
+    def publish_held(self, op: str, receipt_sha256: str):
+        assert op == "original-owner-test-1"
+        assert receipt_sha256 == sha(b"held-native-receipt")
+        (self.root / "held.pending").rename(self.root / "held.active")
+        self.writes.append("publish")
+        return SimpleNamespace(
+            receipt_sha256=receipt_sha256, disk="HELD_DISK_NOT_MANAGER_PROVEN",
+        )
+
+
+def host(tmp_path, *, authority=None, files=None, sample=None):
+    binding = owner_binding()
+    if sample is None:
+        sample = AF227NativeDiskObservation(
+            operation=binding.operation, profile="original",
+            selector_digest=binding.original.selector_digest,
+            custody=CustodyProof(CustodyState.ORIGINAL, binding.receipt_digest),
+        )
+    if authority is None:
+        authority = EffectAuthority()
+    if files is None:
+        files = StagedFiles(tmp_path)
+    manager = OriginalOwnerUserSystemd(
+        unit="disposable-owner-test.service", owner_uid=os.geteuid(),
+        listener_port=13579, backend=object(),
+    )
+    profile = NormalPolicyProfile(
+        release=Release(sha(b"normal"), sha(b"e8-artifact")),
+        custody_receipt_digest=sha(b"normal-retained"),
+        maintenance_policy_digest=sha(b"restart-no"),
+        normal_policy_digest=sha(b"restart-on-failure"),
+        normal_force_restart_empty=True,
+    )
+    instance = AF227OwnerFixedHost(
+        binding=binding, manager=manager, files=files,
+        custody=DiskReader(sample), loaded=LoadedReader(),
+        normal_profile=profile, authority=authority,
+        effects_factory=lambda **_kwargs: None,
+    )
+    return instance, files, authority
+
+
+def request(binding, phase):
+    return Request(
+        binding=binding, phase=phase,
+        expected_before=Observation(
+            target=binding.target, manager=binding.manager,
+            boot=binding.original_generation.boot,
+            selector_digest=binding.original.selector_digest,
+            generation=None, artifact_digest=None, listener="absent",
+            cgroup_empty=True, pending_jobs=0, unit_loaded=True,
+            state="inactive", readiness="not-running",
+            custody=CustodyProof(CustodyState.ORIGINAL, binding.receipt_digest),
+        ),
+        retired=binding.original_generation,
+    )
+
+
+def test_real_file_stage_refused_outside_original_f35_callback(tmp_path):
+    instance, files, _ = host(tmp_path)
+    with pytest.raises(NativeManagerUnproved, match="outside exact F35"):
+        instance.select_candidate()
+    assert files.writes == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_actual_disposable_file_stage_checks_f35_again_before_cas(tmp_path):
+    auth = EffectAuthority(deny_after=2)
+    instance, files, _ = host(tmp_path, authority=auth)
+    req = request(instance._binding, Phase.START_CANDIDATE)
+
+    def effect(_guard):
+        with pytest.raises(RuntimeError, match="F35 JIT"):
+            instance.select_candidate()
+        return SimpleNamespace(state="BLOCKED")
+
+    wrapped = GuardedAF227PhaseAuthority(auth, instance)
+    wrapped.execute_once(req, effect)
+    assert auth.calls == 2
+    assert files.writes == ["prepare"]
+    assert (tmp_path / "held.pending").read_bytes() == b"real-disposable-file-stage"
+    assert not (tmp_path / "held.active").exists()
+    with pytest.raises(NativeManagerUnproved, match="outside exact F35"):
+        instance.select_candidate()
+
+
+def test_disposable_file_effect_both_steps_only_with_same_phase(tmp_path):
+    instance, files, auth = host(tmp_path)
+    req = request(instance._binding, Phase.START_CANDIDATE)
+
+    def effect(_guard):
+        instance.select_candidate()
+        return SimpleNamespace(state="OBSERVED")
+
+    instance.executor_authority().execute_once(req, effect)
+    assert auth.calls == 2
+    assert files.writes == ["prepare", "publish"]
+    assert (tmp_path / "held.active").is_file()
+
+
+def test_normal_selector_and_original_custody_mismatch_rejected(tmp_path):
+    b = owner_binding()
+    wrong_normal = AF227NativeDiskObservation(
+        operation=b.operation, profile="normal",
+        selector_digest=sha(b"forged-normal"),
+        custody=CustodyProof(CustodyState.CANDIDATE, sha(b"normal-retained")),
+    )
+    instance, *_ = host(tmp_path, sample=wrong_normal)
+    with pytest.raises(NativeManagerUnproved, match="differs from plan"):
+        instance._disk()
+
+    wrong_original = AF227NativeDiskObservation(
+        operation=b.operation, profile="original",
+        selector_digest=b.original.selector_digest,
+        custody=CustodyProof(CustodyState.ORIGINAL, sha(b"not-original")),
+    )
+    instance, *_ = host(tmp_path, sample=wrong_original)
+    with pytest.raises(NativeManagerUnproved, match="custody digest mismatch"):
+        instance._disk()
+
+
+def test_deferred_c3_receipt_outside_callback_is_unavailable(tmp_path):
+    instance, _, authority = host(tmp_path)
+    with pytest.raises(NativeManagerUnproved, match="outside exact F35"):
+        instance._c3_receipt()
+    assert authority.native_c3 == 0
+    req = request(instance._binding, Phase.RESTORE_ORIGINAL_AFTER_P)
+
+    def effect(_guard):
+        return instance._c3_receipt()
+
+    receipt = instance.executor_authority().execute_once(req, effect)
+    assert receipt == sha(b"actual-original-f35-c3-reservation")
+    assert authority.native_c3 == 1
+    with pytest.raises(NativeManagerUnproved, match="outside exact F35"):
+        instance._c3_receipt()
+
+
+def test_owner_private_factory_never_fakes_missing_af_package(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+
+    def refuse_af(name, *args, **kwargs):
+        if name == "aifordable_api.af227_e8_native_files":
+            raise ImportError("AF owner distribution absent")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", refuse_af)
+    with pytest.raises(NativeManagerUnproved, match="actor unavailable"):
+        bind_existing_af227_file_effects(
+            files=object(), operation="original-owner-test-1",
+            ready_receipt_sha256=sha(b"ready"),
+            normal_receipt_sha256=sha(b"normal"),
+            original_recovery_sha256=sha(b"original"),
+            current_c3_phase_receipt=lambda: sha(b"impossible"),
+        )

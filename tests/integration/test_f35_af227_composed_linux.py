@@ -15,12 +15,12 @@ import hashlib
 import http.client
 import json
 import os
-from dataclasses import replace
-from pathlib import Path
 import shutil
 import socket
 import subprocess
 import sys
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -28,23 +28,42 @@ if os.environ.get("RUN_F35_AF227_NATIVE_INTEGRATION") != "1":
     pytest.skip("separate disposable native integration job only", allow_module_level=True)
 
 from aifordable_api.af227_e8_native_custody import (
-    CANDIDATE_RELEASE, ORIGINAL_RELEASE, E8NativeCustodyReader,
+    CANDIDATE_RELEASE,
+    ORIGINAL_RELEASE,
+    E8NativeCustodyReader,
 )
 from aifordable_api.af227_e8_native_files import (
-    E8NativeFiles, HELD_HASH, NORMAL_HASH, READY_HASH,
+    HELD_HASH,
+    NORMAL_HASH,
+    READY_HASH,
+    E8NativeFiles,
 )
 from aifordable_api.af227_unit_profile_templates import E8_REVIEW_IMMUTABLE_ROOT
 from runner_fabric.f35_manual_single_host import (
-    Exclusion, ManualScope, ManualSQLClaim, ManualSingleHostAPIAuthority,
+    Exclusion,
+    ManualScope,
+    ManualSingleHostAPIAuthority,
+    ManualSQLClaim,
 )
+
 from runner_mcp.bounded_maintenance_executor import (
-    Binding, BoundedMaintenanceExecutor, CustodyProof, CustodyState, Generation,
-    NormalPolicyPhasePlan, NormalPolicyProfile, NormalPublicationEvidence,
-    Outcome, Phase, Promotion, PromotionLineage, Release, Request,
+    Binding,
+    BoundedMaintenanceExecutor,
+    Generation,
+    NormalPolicyPhasePlan,
+    NormalPolicyProfile,
+    NormalPublicationEvidence,
+    Phase,
+    Promotion,
+    PromotionLineage,
+    Release,
+    Request,
 )
 from runner_mcp.f35_af227_native_fixedhost import (
-    AF227LoadedOwnerObservation, AF227OwnerFixedHost,
-    AF227VerifiedCustodyAdapter, native_policy_digest,
+    AF227LoadedOwnerObservation,
+    AF227OwnerFixedHost,
+    AF227VerifiedCustodyAdapter,
+    native_policy_digest,
 )
 from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd
 
@@ -408,9 +427,9 @@ def action(host, binding: Binding, phase: Phase, retired: Generation, *,
 def prepare_to_ready(owner, op: str):
     authority, relay, files, reader, binding, host = prepared_operation(owner, op)
     old_generation = binding.original_generation
-    req_stop, stopped = action(host, binding, Phase.STOP_ORIGINAL, old_generation)
+    _req_stop, stopped = action(host, binding, Phase.STOP_ORIGINAL, old_generation)
     assert stopped.after.state == "inactive"
-    req_held, held = action(host, binding, Phase.START_CANDIDATE, old_generation)
+    _req_held, held = action(host, binding, Phase.START_CANDIDATE, old_generation)
     held_generation = held.after.generation
     assert held_generation != old_generation
     assert host._ready_sha and host._held_sha
@@ -438,7 +457,7 @@ def prepare_to_ready(owner, op: str):
 @pytest.mark.parametrize("recover_after_p", [False, True])
 def test_actual_disposable_owner_native_recovery(actual_owner, recover_after_p):
     op = OP_B if recover_after_p else OP_A
-    authority, relay, files, reader, binding, host, lineage, ready_request, ready_outcome = (
+    authority, relay, _files, reader, binding, host, lineage, ready_request, ready_outcome = (
         prepare_to_ready(actual_owner, op)
     )
     ready_generation = ready_outcome.after.generation
@@ -474,7 +493,7 @@ def test_actual_disposable_owner_native_recovery(actual_owner, recover_after_p):
             ready_outcome=ready_outcome, ready_receipt_digest=ready_f35_sha,
         )
         pre_p = host.observe_policy()
-        _, published = action(
+        _, _published = action(
             host, binding, Phase.PUBLISH_NORMAL_POLICY, original_generation,
             lineage=lineage, normal_plan=plan,
         )

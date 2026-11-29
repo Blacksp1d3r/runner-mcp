@@ -1,9 +1,10 @@
 ## 0.1.226 — #341 historical Git-installed Original proof (SOURCE ONLY)
 
 - Keep the previous immutable wheel/RECORD Original reader intact, and add an
-  explicitly separate Git-blob-manifest/installed-RECORD evidence type and pin.
-  The pinned source manifest digest is the Original release identity; source
-  Git commit and installed RECORD must match separate immutable owner pins.
+  explicitly separate Git-subtree/installed-RECORD evidence type and pin.
+  AF227 independently verifies all historical Git source blobs and RECORD,
+  domain-separating both into a source artifact digest. The Original release
+  identity and separately pinned installed RECORD must match exactly.
   There is no invented historical wheel and no imported-code claim.
 - Require unchanged original generation, owner manager, native selector and
   custody double readback. Held/Ready/Normal continue to require the strict

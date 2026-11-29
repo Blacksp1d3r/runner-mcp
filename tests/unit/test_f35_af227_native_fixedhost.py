@@ -603,6 +603,10 @@ def test_legacy_original_owner_recognized_without_new_headers(tmp_path):
     assert observed.custody == CustodyProof(
         CustodyState.ORIGINAL, binding.receipt_digest,
     )
+    # The exact bounded executor STOP_ORIGINAL preimage must now admit this
+    # pinned legacy Original, without treating the wheel as loaded code.
+    from runner_mcp.bounded_maintenance_executor import _active
+    assert _active(binding, observed, binding.original)
     assert legacy.calls == 1
 
 
@@ -614,7 +618,10 @@ def test_restored_legacy_original_requires_new_exact_process_generation(tmp_path
     instance._manager.observe = lambda: _active_owner_sample(restored)
     legacy = LegacyOldOwner(_legacy_observation(restored, binding))
     instance._legacy_original = legacy
-    assert instance.observe().generation == restored
+    after = instance.observe()
+    assert after.generation == restored
+    from runner_mcp.bounded_maintenance_executor import _active
+    assert _active(binding, after, binding.original)
     assert legacy.calls == 1
 
 

@@ -80,11 +80,24 @@ class FabricRepositoryMirrorActivator:
 
         token = _validated_token(self.github_token)
         private_dir = self.config_dir / _CONFIG_SUBDIR
-        _ensure_private_child_dir(private_dir, self.config_dir)
-
         desired_file = private_dir / _DESIRED_NAME
         git_config = private_dir / _GIT_CONFIG_NAME
         env_file = self.config_dir / _ENV_FILE_NAME
+
+        # Controleer bestaande configuratie vóór de eerste schrijfhandeling.
+        # Anders kan een ontbrekend EnvFile of onveilig bestaand Git-configbestand
+        # een gedeeltelijke activatie achterlaten (inclusief credentialbestand).
+        _require_private_file(env_file)
+        if private_dir.is_symlink():
+            raise FabricRepositoryMirrorActivationError(
+                "private-activation-directory-unsafe"
+            )
+        if private_dir.exists():
+            _require_private_dir(private_dir, require_writable=True)
+            for existing in (desired_file, git_config):
+                if existing.exists() or existing.is_symlink():
+                    _require_private_file(existing)
+        _ensure_private_child_dir(private_dir, self.config_dir)
 
         desired_content = (
             json.dumps(

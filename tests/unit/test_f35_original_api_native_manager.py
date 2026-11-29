@@ -133,3 +133,19 @@ def test_refuse_wrong_owner_missing_status_and_unowned_port(tmp_path, monkeypatc
         monkeypatch.setattr(manager, "_owned_socket_inodes", lambda _pid: set())
         with pytest.raises(NativeManagerUnproved, match="process/port not coupled"):
             manager.observe()
+
+
+def test_retired_readback_never_accepts_changed_namespace_or_group(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        manager, backend, _ = _actor(tmp_path, sock)
+        first = manager.observe()
+        assert first.generation is not None
+        backend.properties["ControlGroup"] = "/different-test.scope"
+        with pytest.raises(NativeManagerUnproved, match="cgroup identity drift"):
+            manager.observe()
+        backend.properties["ControlGroup"] = "/disposable-test.scope"
+        manager._netns = "net:[9999999999]"
+        with pytest.raises(NativeManagerUnproved, match="namespace no longer observed"):
+            manager.observe()

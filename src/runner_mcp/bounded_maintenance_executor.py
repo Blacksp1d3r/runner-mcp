@@ -132,6 +132,43 @@ class Outcome:
     after: Observation | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class NormalPolicyProfile:
+    """Review-only sealed operational profile, supplied by the existing owner.
+
+    The digests identify independent native profile/custody evidence, not
+    caller-provided authorization. This type has no effect or release method.
+    """
+
+    release: Release
+    custody_receipt_digest: str
+    maintenance_policy_digest: str
+    normal_policy_digest: str
+    normal_force_restart_empty: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PolicySample:
+    """One native policy observation, bound to the existing role observation."""
+
+    observation: Observation
+    effective_restart: str
+    force_restart_empty: bool
+    restart_count: int
+    policy_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class NormalPolicyEvidence:
+    """Samples and exact previous durable ready-phase identity; no authority."""
+
+    binding: Binding
+    prior_ready_receipt_digest: str
+    before: PolicySample
+    after: PolicySample
+    readback: PolicySample
+
+
 class FixedHost(Protocol):
     """Existing owner-local adapter, prebound to one role and retained selectors.
 
@@ -343,6 +380,232 @@ def _stopped(binding: Binding, observed: object, release: Release) -> bool:
         and observed.generation is None and observed.artifact_digest is None
         and observed.cgroup_empty is True and observed.listener == "absent"
         and observed.state == "inactive" and observed.readiness == "not-running"
+    )
+
+
+def _normal_policy_profile(binding: Binding, value: object) -> bool:
+    # The operational profile is distinct, but must preserve the ready artifact.
+    return (
+        _binding(binding) and binding.promotion is not None
+        and type(value) is NormalPolicyProfile and _release(value.release)
+        and value.release.artifact_digest == binding.promotion.ready.artifact_digest
+        and value.release.selector_digest not in (
+            binding.original.selector_digest, binding.candidate.selector_digest,
+            binding.promotion.ready.selector_digest,
+        )
+        and _digest(value.custody_receipt_digest)
+        and value.custody_receipt_digest not in (
+            binding.receipt_digest, binding.promotion.receipt_digest,
+        )
+        and _digest(value.maintenance_policy_digest) and _digest(value.normal_policy_digest)
+        and value.maintenance_policy_digest != value.normal_policy_digest
+        and type(value.normal_force_restart_empty) is bool
+    )
+
+
+def _policy_sample(value: object) -> bool:
+    return (
+        type(value) is PolicySample and _observation(value.observation)
+        and type(value.effective_restart) is str
+        and value.effective_restart in ("no", "on-failure")
+        and type(value.force_restart_empty) is bool
+        and type(value.restart_count) is int and 0 <= value.restart_count < 2**64
+        and _digest(value.policy_digest)
+    )
+
+
+def normal_policy_evidence_matches(
+    binding: Binding, profile: NormalPolicyProfile,
+    ready_receipt_digest: str, ready_request: Request,
+    ready_outcome: Outcome, evidence: object,
+) -> bool:
+    """Local consistency check ONLY, not durable phase acceptance or release.
+
+    Existing Fabric authority must independently resolve the ready receipt,
+    owner, plan, fence, and continuous exclusion. AF227 must attest exact
+    native profile custody and stable generation/policy samples. A successful
+    comparison cannot authorize a reload, start, stop, retry, or lease release.
+    """
+    if not (
+        _normal_policy_profile(binding, profile)
+        and _digest(ready_receipt_digest)
+        and _valid_request(binding, ready_request)
+        and ready_request.phase is Phase.START_READY_CANDIDATE
+        and _outcome(ready_outcome)
+        and ready_outcome.state == "OBSERVED" and ready_outcome.attempted is True
+        and ready_outcome.reason == "phase-postcondition-proved"
+        and _active(binding, ready_outcome.after, binding.promotion.ready)
+        and ready_outcome.after.generation not in (
+            binding.original_generation, ready_request.retired,
+        )
+        and type(evidence) is NormalPolicyEvidence and _binding(evidence.binding)
+        and _digest(evidence.prior_ready_receipt_digest)
+        and all(_policy_sample(v) for v in (evidence.before, evidence.after, evidence.readback))
+    ):
+        return False
+    # Compare nested objects only after validating every primitive above.
+    if evidence.binding != binding or evidence.prior_ready_receipt_digest != ready_receipt_digest:
+        return False
+    before, after, readback = evidence.before, evidence.after, evidence.readback
+    current = after.observation
+    return (
+        before.observation == ready_outcome.after
+        and before.effective_restart == "no" and before.force_restart_empty is True
+        and before.policy_digest == profile.maintenance_policy_digest
+        and after == readback
+        and after.effective_restart == "on-failure"
+        and after.force_restart_empty is profile.normal_force_restart_empty
+        and after.policy_digest == profile.normal_policy_digest
+        and after.restart_count == before.restart_count
+        and _identity(binding, current)
+        and current.selector_digest == profile.release.selector_digest
+        and _custody(binding, current, CustodyState.CANDIDATE,
+                     receipt_digest=profile.custody_receipt_digest)
+        and current.artifact_digest == profile.release.artifact_digest
+        and current.generation == before.observation.generation
+        and current.cgroup_empty is False and current.state == "active"
+        and current.readiness == "ready"
+        and current.listener == ("owned" if binding.listener_required else "absent")
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class NormalPublicationEvidence:
+    """AF227 P review: normal disk selector, maintenance still loaded."""
+
+    binding: Binding
+    prior_ready_receipt_digest: str
+    before: PolicySample
+    published: PolicySample
+    readback: PolicySample
+
+
+@dataclass(frozen=True, slots=True)
+class NormalConfirmationEvidence:
+    """AF227 N review: prior P receipt and separate stable loaded observation."""
+
+    binding: Binding
+    prior_publication_receipt_digest: str
+    before: PolicySample
+    confirmed: PolicySample
+    readback: PolicySample
+
+
+def _af227_role_receipt_is_distinct(
+    binding: Binding, profile: NormalPolicyProfile, receipt: object,
+) -> bool:
+    """Do not accept a role-phase receipt from a native pin/custody domain."""
+    promotion = binding.promotion
+    return (
+        _digest(receipt) and promotion is not None
+        and receipt not in (
+            binding.plan_digest,
+            binding.original.selector_digest, binding.original.artifact_digest,
+            binding.candidate.selector_digest, binding.candidate.artifact_digest,
+            binding.receipt_digest,
+            promotion.ready.selector_digest, promotion.ready.artifact_digest,
+            promotion.receipt_digest,
+            profile.release.selector_digest, profile.release.artifact_digest,
+            profile.custody_receipt_digest,
+            profile.maintenance_policy_digest, profile.normal_policy_digest,
+        )
+    )
+
+
+def af227_publication_evidence_matches(
+    binding: Binding, profile: NormalPolicyProfile,
+    ready_receipt_digest: str, ready_request: Request,
+    ready_outcome: Outcome, evidence: object,
+) -> bool:
+    """Compare the specific AF227 M -> P observations, without an effect.
+
+    The owner must independently authenticate the role, sealed profile,
+    prior request/result and continuous exclusion. Here the selector and
+    custody identify disk publication; the policy digest identifies the
+    effective loaded manager properties. Neither substitutes for the other.
+    """
+    if not (
+        _normal_policy_profile(binding, profile)
+        and binding.listener_required is True
+        and profile.normal_force_restart_empty is True
+        and _af227_role_receipt_is_distinct(binding, profile, ready_receipt_digest)
+        and _valid_request(binding, ready_request)
+        and ready_request.phase is Phase.START_READY_CANDIDATE
+        and _outcome(ready_outcome)
+        and ready_outcome.state == "OBSERVED" and ready_outcome.attempted is True
+        and ready_outcome.reason == "phase-postcondition-proved"
+        and _active(binding, ready_outcome.after, binding.promotion.ready)
+        and ready_outcome.after.generation not in (
+            binding.original_generation, ready_request.retired,
+        )
+        and type(evidence) is NormalPublicationEvidence
+        and _binding(evidence.binding)
+        and _digest(evidence.prior_ready_receipt_digest)
+        and all(_policy_sample(v) for v in (
+            evidence.before, evidence.published, evidence.readback,
+        ))
+    ):
+        return False
+    before = evidence.before
+    if not (
+        evidence.binding == binding
+        and evidence.prior_ready_receipt_digest == ready_receipt_digest
+        and before.observation == ready_outcome.after
+        and before.effective_restart == "no" and before.force_restart_empty is True
+        and before.policy_digest == profile.maintenance_policy_digest
+    ):
+        return False
+    # Only the disk selector/custody and pending reload may change at P.
+    expected = replace(before, observation=replace(
+        before.observation,
+        selector_digest=profile.release.selector_digest,
+        custody=CustodyProof(CustodyState.CANDIDATE, profile.custody_receipt_digest),
+        need_daemon_reload=True,
+    ))
+    return evidence.published == expected and evidence.readback == expected
+
+
+def af227_normal_policy_evidence_matches(
+    binding: Binding, profile: NormalPolicyProfile,
+    ready_receipt_digest: str, ready_request: Request, ready_outcome: Outcome,
+    publication_receipt_digest: str, publication: object, confirmation: object,
+) -> bool:
+    """Require separate, consistent P and N evidence; never authorize release.
+
+    The publication receipt digest must come from the existing authenticated
+    role-local predecessor lookup, not from the last other participant.
+    Equality here neither authenticates the receipt nor establishes that
+    the observations occurred. The owner still supplies those guarantees.
+    """
+    if not (
+        af227_publication_evidence_matches(
+            binding, profile, ready_receipt_digest, ready_request, ready_outcome,
+            publication,
+        )
+        and _af227_role_receipt_is_distinct(binding, profile, publication_receipt_digest)
+        and publication_receipt_digest != ready_receipt_digest
+        and type(confirmation) is NormalConfirmationEvidence
+        and _binding(confirmation.binding)
+        and _digest(confirmation.prior_publication_receipt_digest)
+        and all(_policy_sample(v) for v in (
+            confirmation.before, confirmation.confirmed, confirmation.readback,
+        ))
+    ):
+        return False
+    if not (
+        confirmation.binding == binding
+        and confirmation.prior_publication_receipt_digest == publication_receipt_digest
+        and confirmation.before == publication.published
+    ):
+        return False
+    # Reuse the generic Ready -> Normal check for the stable N observation;
+    # it does not by itself prove P. AF227's fixed force-set is checked above.
+    return normal_policy_evidence_matches(
+        binding, profile, ready_receipt_digest, ready_request, ready_outcome,
+        NormalPolicyEvidence(
+            binding, ready_receipt_digest, publication.before,
+            confirmation.confirmed, confirmation.readback,
+        ),
     )
 
 

@@ -28,10 +28,10 @@ from runner_mcp.bounded_maintenance_executor import (
     Request,
 )
 from runner_mcp.f35_af227_native_fixedhost import (
-    AF227LegacyOriginalObservation,
     AF227LegacyOriginalGitSourceObservation,
-    AF227OriginalGitSourcePin,
+    AF227LegacyOriginalObservation,
     AF227NativeDiskObservation,
+    AF227OriginalGitSourcePin,
     AF227OwnerFixedHost,
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
@@ -801,12 +801,12 @@ def test_historical_git_original_cannot_be_spoofed(tmp_path, changed):
         "evidence-scope": lambda: replace(actual, evidence_scope="legacy-original-process-wheel-record/v1"),
         "generation": lambda: replace(actual, generation=Generation(gen.boot, 1234, 99)),
         "wheel-substitution": lambda: _legacy_observation(gen, binding),
-        "unknown-type": lambda: SimpleNamespace(**{
-            "generation": gen, "git_commit": pin.git_commit,
-            "source_manifest_sha256": pin.source_manifest_sha256,
-            "installed_record_sha256": pin.installed_record_sha256,
-            "readiness": "ready", "evidence_scope": actual.evidence_scope,
-        }),
+        "unknown-type": lambda: SimpleNamespace(
+            generation=gen, git_commit=pin.git_commit,
+            source_manifest_sha256=pin.source_manifest_sha256,
+            installed_record_sha256=pin.installed_record_sha256,
+            readiness="ready", evidence_scope=actual.evidence_scope,
+        ),
     }
     legacy.result = replacements[changed]()
     with pytest.raises(NativeManagerUnproved, match="legacy Original"):

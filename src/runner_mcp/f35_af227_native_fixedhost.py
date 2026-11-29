@@ -17,7 +17,7 @@ from typing import Protocol
 
 from .bounded_maintenance_executor import (
     Binding, CustodyProof, CustodyState, FabricPhaseAuthority, FixedHost,
-    Generation, Observation, Outcome, Phase, PhaseGuard, PolicySample, Request,
+    Generation, NormalPolicyProfile, Observation, Outcome, Phase, PhaseGuard, PolicySample, Request,
 )
 from .f35_original_api_native_manager import (
     NativeManagerUnproved, OriginalOwnerUserSystemd, OwnerSystemdSample,
@@ -43,6 +43,9 @@ class AF227NativeDiskObservation:
     profile: str  # original | held | ready | normal
     selector_digest: str
     custody: CustodyProof
+    held_receipt_sha256: str | None = None
+    ready_receipt_sha256: str | None = None
+    normal_receipt_sha256: str | None = None
 
 
 class AF227NativeCustodyReader(Protocol):
@@ -181,12 +184,14 @@ class AF227OwnerFixedHost(FixedHost):
         self, *, binding: Binding, manager: OriginalOwnerUserSystemd,
         files: AF227NativeFiles, custody: AF227NativeCustodyReader,
         loaded: AF227LoadedOwnerReader,
+        normal_profile: NormalPolicyProfile,
         authority: AuthenticatedC3PhaseAuthority,
         effects_factory: AF227EffectsFactory,
     ):
         if (
             type(binding) is not Binding
             or type(manager) is not OriginalOwnerUserSystemd
+            or type(normal_profile) is not NormalPolicyProfile
             or not callable(effects_factory)
             or not callable(getattr(custody, "inspect_state", None))
             or not callable(getattr(loaded, "inspect_loaded", None))
@@ -197,6 +202,7 @@ class AF227OwnerFixedHost(FixedHost):
         self._files = files
         self._custody = custody
         self._loaded = loaded
+        self._normal_profile = normal_profile
         self._f35 = authority
         self._effects_factory = effects_factory
         self._held_sha: str | None = None
@@ -238,6 +244,13 @@ class AF227OwnerFixedHost(FixedHost):
             or type(disk.custody) is not CustodyProof
             or type(disk.custody.state) is not CustodyState
             or not _sha(disk.custody.receipt_digest)
+            or any(
+                receipt is not None and not _sha(receipt)
+                for receipt in (
+                    disk.held_receipt_sha256, disk.ready_receipt_sha256,
+                    disk.normal_receipt_sha256,
+                )
+            )
         ):
             raise NativeManagerUnproved("native AF227 file and custody readback unavailable")
         binding = self._binding
@@ -251,17 +264,34 @@ class AF227OwnerFixedHost(FixedHost):
                     raise NativeManagerUnproved("native ready profile unbound")
                 expected = binding.promotion.ready.selector_digest
             case "normal":
-                # Normal is a separate immutable release bound by the owner,
-                # not inferred from the currently loaded manager policy.
-                expected = None
+                expected = self._normal_profile.release.selector_digest
         if expected is not None and disk.selector_digest != expected:
             raise NativeManagerUnproved("native selected profile digest differs from plan")
-        if disk.profile == "original" and disk.custody.state not in (
-            CustodyState.ORIGINAL, CustodyState.PREPARED,
+        if disk.profile == "original":
+            expected_state = (CustodyState.ORIGINAL, CustodyState.PREPARED)
+            expected_receipt = binding.receipt_digest
+        elif disk.profile == "held":
+            expected_state = (CustodyState.CANDIDATE,)
+            expected_receipt = binding.receipt_digest
+        elif disk.profile == "ready":
+            expected_state = (CustodyState.CANDIDATE,)
+            expected_receipt = binding.promotion.receipt_digest
+        else:
+            expected_state = (CustodyState.CANDIDATE,)
+            expected_receipt = self._normal_profile.custody_receipt_digest
+        if (
+            disk.custody.state not in expected_state
+            or disk.custody.receipt_digest != expected_receipt
         ):
-            raise NativeManagerUnproved("original retained custody unproved")
-        if disk.profile != "original" and disk.custody.state is not CustodyState.CANDIDATE:
-            raise NativeManagerUnproved("candidate retained custody unproved")
+            raise NativeManagerUnproved("native owner-retained custody digest mismatch")
+        # Only the AF227 reader may reconcile its already-durable P receipt
+        # across an executor restart; never infer it from current disk bytes.
+        if disk.held_receipt_sha256 is not None:
+            self._held_sha = disk.held_receipt_sha256
+        if disk.ready_receipt_sha256 is not None:
+            self._ready_sha = disk.ready_receipt_sha256
+        if disk.normal_receipt_sha256 is not None:
+            self._normal_sha = disk.normal_receipt_sha256
         return disk
 
     def observe(self) -> Observation:

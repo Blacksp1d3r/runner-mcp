@@ -114,15 +114,6 @@ class FabricRepositoryMirrorActivator:
             "schemaVersion": _DESIRED_STATE["schemaVersion"],
             "repositories": first,
         }
-        first_content = (
-            json.dumps(
-                first_desired_state,
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=True,
-            )
-            + "\n"
-        )
         desired_state = first_desired_state if first_iit_source_only else _DESIRED_STATE
         desired_content = (
             json.dumps(
@@ -140,10 +131,9 @@ class FabricRepositoryMirrorActivator:
                 raise FabricRepositoryMirrorActivationError(
                     "private-file-unavailable"
                 ) from exc
-            if (
-                first_iit_source_only and existing_content != desired_content
-                or not first_iit_source_only and existing_content == first_content
-            ):
+            # Existing noncanonical state must remain untouched, including
+            # an incomplete full set or an independently changed scope.
+            if existing_content != desired_content:
                 raise FabricRepositoryMirrorActivationError(
                     "mirror-activation-existing-scope-conflict"
                 )

@@ -341,3 +341,52 @@ def test_blocked_ready_cannot_stage_normal(tmp_path):
     assert outcome.state == "BLOCKED"
     assert files.writes == []
     assert list(tmp_path.iterdir()) == []
+
+def test_prepared_normal_profile_requires_actual_native_role_receipt(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    instance, _files, _authority = host(tmp_path)
+    binding = instance._binding
+    instance._normal_profile = None
+    real_normal = sha(b"real-native-pending-normal")
+    instance._normal_sha = real_normal
+    native = types.ModuleType("aifordable_api.af227_e8_native_files")
+    native.NORMAL_HASH = sha(b"normal")
+    namespace = types.ModuleType("aifordable_api")
+    namespace.__path__ = []
+    monkeypatch.setitem(sys.modules, "aifordable_api", namespace)
+    monkeypatch.setitem(sys.modules, "aifordable_api.af227_e8_native_files", native)
+
+    native_ready = AF227NativeDiskObservation(
+        operation=binding.operation, profile="ready",
+        selector_digest=binding.promotion.ready.selector_digest,
+        custody=CustodyProof(
+            CustodyState.CANDIDATE, binding.promotion.receipt_digest,
+        ),
+        held_receipt_sha256=sha(b"real-held"),
+        ready_receipt_sha256=binding.promotion.receipt_digest,
+        normal_receipt_sha256=real_normal,
+    )
+    monkeypatch.setattr(instance, "_disk", lambda: native_ready)
+    valid = NormalPolicyProfile(
+        release=Release(native.NORMAL_HASH, binding.promotion.ready.artifact_digest),
+        custody_receipt_digest=real_normal,
+        maintenance_policy_digest=sha(b"manager-ready"),
+        normal_policy_digest=sha(b"manager-normal"),
+        normal_force_restart_empty=True,
+    )
+    bad = NormalPolicyProfile(
+        release=valid.release,
+        custody_receipt_digest=sha(b"invented-native-receipt"),
+        maintenance_policy_digest=valid.maintenance_policy_digest,
+        normal_policy_digest=valid.normal_policy_digest,
+        normal_force_restart_empty=True,
+    )
+    with pytest.raises(NativeManagerUnproved, match="receipt mismatch"):
+        instance.bind_prepared_normal_profile(bad)
+    assert instance._normal_profile is None
+    instance.bind_prepared_normal_profile(valid)
+    assert instance._normal_profile == valid
+    with pytest.raises(NativeManagerUnproved, match="receipt mismatch"):
+        instance.bind_prepared_normal_profile(valid)

@@ -1224,7 +1224,6 @@ class BoundedMaintenanceExecutor:
                                 or disk.unit_loaded is not True
                                 or disk.state != "inactive"
                                 or disk.readiness != "not-running"
-                                or disk.need_daemon_reload is not True
                                 or self._host.generation_absent(request.retired) is not True
                             ):
                                 receipt = Outcome(

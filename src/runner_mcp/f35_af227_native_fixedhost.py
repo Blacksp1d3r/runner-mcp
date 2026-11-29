@@ -104,13 +104,19 @@ class AF227VerifiedCustodyAdapter:
             or not _sha(result.selector_digest)
         ):
             raise NativeManagerUnproved("native Original release and custody unavailable")
+        roles = (
+            result.held_receipt_sha256,
+            result.ready_receipt_sha256,
+            result.normal_receipt_sha256,
+        )
+        if any(value is not None and not _sha(value) for value in roles):
+            raise NativeManagerUnproved("AF227 native retained role receipts malformed")
         native_phase = result.phase
         match native_phase:
             case "original":
                 profile = "original"
                 selector = result.selector_digest
                 custody = CustodyProof(CustodyState.ORIGINAL, self._original_sha)
-                roles = (None, None, None)
             case "original-prepared":
                 profile = "original"
                 selector = result.selector_digest
@@ -122,17 +128,20 @@ class AF227VerifiedCustodyAdapter:
                 # AF actor verifies Held's receipt separately while the
                 # original owner-retained rollback receipt stays immutable.
                 custody = CustodyProof(CustodyState.CANDIDATE, self._original_sha)
-                roles = (result.receipt_digest, None, None)
+                if roles[0] != result.receipt_digest:
+                    raise NativeManagerUnproved("AF227 Held role receipt differs from live proof")
             case "ready":
                 profile = "ready"
                 selector = READY_HASH
                 custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
-                roles = (None, result.receipt_digest, None)
+                if roles[1] != result.receipt_digest:
+                    raise NativeManagerUnproved("AF227 Ready role receipt differs from live proof")
             case "normal":
                 profile = "normal"
                 selector = NORMAL_HASH
                 custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
-                roles = (None, None, result.receipt_digest)
+                if roles[2] != result.receipt_digest:
+                    raise NativeManagerUnproved("AF227 Normal role receipt differs from live proof")
             case _:
                 raise NativeManagerUnproved("unknown AF227 native disk phase")
         return AF227NativeDiskObservation(
@@ -320,14 +329,14 @@ class AF227OwnerFixedHost(FixedHost):
         self, *, binding: Binding, manager: OriginalOwnerUserSystemd,
         files: AF227NativeFiles, custody: AF227NativeCustodyReader,
         loaded: AF227LoadedOwnerReader,
-        normal_profile: NormalPolicyProfile,
+        normal_profile: NormalPolicyProfile | None,
         authority: AuthenticatedC3PhaseAuthority,
         side_factory: AF227SideFactory = bind_existing_af227_file_side,
     ):
         if (
             type(binding) is not Binding
             or type(manager) is not OriginalOwnerUserSystemd
-            or type(normal_profile) is not NormalPolicyProfile
+            or (normal_profile is not None and type(normal_profile) is not NormalPolicyProfile)
             or not callable(side_factory)
             or not callable(getattr(custody, "inspect_state", None))
             or not callable(getattr(loaded, "inspect_loaded", None))
@@ -400,6 +409,8 @@ class AF227OwnerFixedHost(FixedHost):
                     raise NativeManagerUnproved("native ready profile unbound")
                 expected = binding.promotion.ready.selector_digest
             case "normal":
+                if self._normal_profile is None:
+                    raise NativeManagerUnproved("Normal profile not sealed after native preparation")
                 expected = self._normal_profile.release.selector_digest
         if expected is not None and disk.selector_digest != expected:
             raise NativeManagerUnproved("native selected profile digest differs from plan")
@@ -413,6 +424,8 @@ class AF227OwnerFixedHost(FixedHost):
             expected_state = (CustodyState.CANDIDATE,)
             expected_receipt = binding.promotion.receipt_digest
         else:
+            if self._normal_profile is None:
+                raise NativeManagerUnproved("Normal retained native phase not yet sealed")
             expected_state = (CustodyState.CANDIDATE,)
             expected_receipt = self._normal_profile.custody_receipt_digest
         if (
@@ -548,6 +561,38 @@ class AF227OwnerFixedHost(FixedHost):
         after, readback = self.observe(), self.observe()
         if after != expected_ready or readback != after:
             raise NativeManagerUnproved("prepared Normal altered Ready process/manager")
+
+    def bind_prepared_normal_profile(self, profile: NormalPolicyProfile) -> None:
+        """Admit ONLY already native-prepared Normal before constructing P plan.
+
+        After F35 persisted the true Ready OBSERVED receipt, the owner may
+        bind this profile, but it cannot supply an unrelated Normal digest.
+        It is not an execution permit; P still needs a new F35 phase.
+        """
+        if (
+            type(profile) is not NormalPolicyProfile
+            or self._normal_profile is not None
+            or not _sha(self._normal_sha)
+            or profile.custody_receipt_digest != self._normal_sha
+            or self._binding.promotion is None
+            or profile.release.artifact_digest
+            != self._binding.promotion.ready.artifact_digest
+        ):
+            raise NativeManagerUnproved("native prepared Normal plan receipt mismatch")
+        try:
+            from aifordable_api.af227_e8_native_files import NORMAL_HASH
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 pinned Normal profile unavailable") from exc
+        if profile.release.selector_digest != NORMAL_HASH:
+            raise NativeManagerUnproved("Normal selector differs from AF227 immutable bytes")
+        self._normal_profile = profile
+        snapshot, readback = self._disk(), self._disk()
+        if (
+            snapshot != readback or snapshot.profile != "ready"
+            or snapshot.normal_receipt_sha256 != self._normal_sha
+        ):
+            self._normal_profile = None
+            raise NativeManagerUnproved("actual native Normal pending identity unproved")
 
     def prepared_normal_receipt_sha256(self) -> str:
         """Only the F35-authenticated owner may bind this actual durable SHA to P."""

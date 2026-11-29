@@ -1,3 +1,17 @@
+## 0.1.220 — #341 genuine original owner systemd/process half of FixedHost (SOURCE ONLY)
+
+- Introduces one bounded original-owner user-systemd manager/procfs/owned-TCP-port
+  backend for the EXISTING FixedHost, without a new updater, authority or service.
+- Readbacks require exact effective UID, stable systemd unit status, kernel
+  boot/PID/start-ticks, the owned listening socket in the same net namespace,
+  exclusive port inodes, retired cgroup and no pending manager jobs.
+- Stop/start/daemon-reload use only the existing fixed SystemdUserBackend;
+  each effect still requires the existing F35 JIT phase guard at call site.
+- Focused Linux tests use real procfs and a real bound socket, with isolated
+  manager metadata (not a synthetic AF227 file actor or P/C3 acceptance).
+- AF227 retained Original custody, authentic C3 phase receipt and a qualified
+  original SQL writer/fence remain separate gates. No production activation.
+
 ## 0.1.219 — #341 prove native selector/custody before pre-P manager reload (SOURCE ONLY)
 
 - The existing start/restore selector path now requires two stable native disk readbacks

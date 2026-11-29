@@ -261,7 +261,23 @@ class GuardedAF227PhaseAuthority:
             scope = _GuardedEffect(request=request, guard=guard, host=self._host)
             token = _RUNNING_NATIVE.set(scope)
             try:
-                return action(guard)
+                result = action(guard)
+                # F35's existing START_READY_CANDIDATE gate also reserves
+                # immutable Normal PREPARATION. Never stage before Ready has
+                # actually started and the unmodified executor has verified
+                # its postcondition and returned OBSERVED.
+                if (
+                    request.phase is Phase.START_READY_CANDIDATE
+                    and type(result) is Outcome and result.state == "OBSERVED"
+                    and result.attempted is True and result.after is not None
+                ):
+                    try:
+                        self._host._stage_normal_after_ready(result.after)
+                    except Exception:  # noqa: BLE001 - possibly durable native effect
+                        return Outcome(
+                            "HOLD", "post-ready-normal-preparation-unproved", True,
+                        )
+                return result
             finally:
                 scope.open = False
                 _RUNNING_NATIVE.reset(token)
@@ -509,15 +525,40 @@ class AF227OwnerFixedHost(FixedHost):
         self._phase(Phase.RESTORE_ORIGINAL)
         self._side.select_original()
 
-    def publish_normal_policy(self) -> None:
-        self._phase(Phase.PUBLISH_NORMAL_POLICY)
-        if not _sha(self._ready_sha):
-            raise NativeManagerUnproved("owner native Ready receipt unavailable")
+    def _stage_normal_after_ready(self, expected_ready: Observation) -> None:
+        """Effectful Normal preparation under the original Ready JIT callback.
+
+        P needs the *actual* inode-bound Normal receipt BEFORE its admission.
+        The two Ready snapshots must remain identical before and after the
+        preparation, otherwise the original F35 phase ends in durable HOLD.
+        """
+        self._phase(Phase.START_READY_CANDIDATE)
+        if not _sha(self._ready_sha) or self._normal_sha is not None:
+            raise NativeManagerUnproved("Ready receipt missing or Normal already prepared")
+        first, second = self.observe(), self.observe()
+        if first != expected_ready or second != first:
+            raise NativeManagerUnproved("original Ready process/preimage not independently stable")
+        self._phase(Phase.START_READY_CANDIDATE)
         staged = self._files.prepare_normal(
             self._binding.operation, self._ready_sha,
             self._binding.receipt_digest,
         )
         self._normal_sha = _receipt(staged, "READY_ACTIVE_NORMAL_PENDING")
+        self._phase(Phase.START_READY_CANDIDATE)
+        after, readback = self.observe(), self.observe()
+        if after != expected_ready or readback != after:
+            raise NativeManagerUnproved("prepared Normal altered Ready process/manager")
+
+    def prepared_normal_receipt_sha256(self) -> str:
+        """Only the F35-authenticated owner may bind this actual durable SHA to P."""
+        if not _sha(self._normal_sha):
+            raise NativeManagerUnproved("authenticated Normal preparation not completed")
+        return self._normal_sha
+
+    def publish_normal_policy(self) -> None:
+        self._phase(Phase.PUBLISH_NORMAL_POLICY)
+        if not (_sha(self._ready_sha) and _sha(self._normal_sha)):
+            raise NativeManagerUnproved("P requires previously prepared native Normal receipt")
         self._side = self._build_side()
         self._phase(Phase.PUBLISH_NORMAL_POLICY)
         self._side.publish_normal_policy()

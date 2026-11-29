@@ -1,0 +1,142 @@
+# #341 / F35 API-only e8 — exact native executable contract (source gate)
+
+Owner: Runner-MCP #341 (FixedHost); AIfordable AF227 (#1060/#1062 native
+files and retained Original custody); Runner-Fabric F35 #1400 (phase authority,
+exclusive resource owner, SQL ACK); existing #943 (original MCP rollback).
+
+This is **one existing executor**. No new updater, issuer, writer, database,
+controller, generic shell, user-facing tool, lease or test-only permit. The
+first original-host operation remains **NOT ADMITTED** until every condition
+below is physically proved. A source merge, isolated file test and authenticated
+C3 head do not each imply a live systemd/SQL operation.
+
+## Real code ports
+
+- Runner-MCP `BoundedMaintenanceExecutor.execute(Request)`, existing
+  `FixedHost` and F35 `FabricPhaseAuthority.execute_once(request, action)`
+  remain unchanged.
+- `AF227OwnerFixedHost` composes the original-owner
+  `OriginalOwnerUserSystemd` (exact UID/user bus, actual MainPID+startticks,
+  boot, cgroup, exclusive socket inode, net namespace, effective systemd
+  Restart policy, daemon-reload state, pending jobs) with *original* AF227
+  `E8NativeFiles`, `E8NativeCustodyReader` and
+  `E8NativeFixedHostFileSide`.
+- `GuardedAF227PhaseAuthority` forwards the **real** F35 guard only for the
+  synchronous original callback. Every file preparation, publish, recovery,
+  stop, reload and start revalidates that exact callback request, binding and
+  phase. No stale authorization after callback return.
+- `AF227VerifiedCustodyAdapter` reads genuine AF inode, Original selector,
+  anchored profile, recovery receipts. Native `selector_digest` is the
+  original release symlink: only the independently verified active profile may
+  be mapped to its fixed Held/Ready/Normal profile hash. Never infer owner
+  receipts or loaded artifact identity from matching bytes.
+- `AF227LoadedOwnerReader.inspect_loaded(Generation)` is an **externally
+  qualified original-owner provider** of the *actual* serving executable,
+  imported e8 code, wheel/source digest, readiness, PID/startticks and
+  listener. It must not repeat the expected release from the plan, read only
+  an HTTP version, or use an unverified self-report.
+- C3 only: owner-private zero-arg
+  `current_c3_phase_receipt = lambda: authority.current_c3_phase_receipt(
+  exact_C3_request)` evaluated *during* its actual reserved callback, after
+  `PhaseGuard.revalidate`. No future SHA at P time, bearer/late setter or
+  fabricated receipt.
+
+## Original one-host preparation (F35 owner)
+
+1. Re-read original process/installed wheel/RECORD/source, manager, original
+   immutable unit and rollback files + independent later readback. The serving
+   original MCP 0.1.200 currently lacks independent source and wheel
+   attestation; no self-update is allowed. #943 must qualify the existing
+   previous executable and armed local rollback before changing the running MCP.
+2. Prove original API/SQL resource set, all competing API selector writers,
+   CI/Agent Bus/provisioning producers and ingress are held *continuously*
+   under a single original-owner F35 fence. Keep original SQL relay SERVING
+   for result and ACK; do not apply Held to SQL. If exclusivity cannot be
+   demonstrated, no mutation.
+3. Existing F35 manual single-host authority `acquire()` under original
+   SQL request/fingerprint, original kernel lock and durable journal. The
+   fleet-wide SQLite writer with independent witness is **not** the manual
+   witnessless mode; do not fake that witness. F35 picks the actual mode.
+4. Under F35 authentic bootstrap callback:
+   `files.initialize_private_recovery(op, admitted_receipt)`, then
+   `custody.create_original_receipt(op, genuine_bootstrap_sha)`. Reopen native
+   FDs twice to verify original selector, original service unit, recovery
+   inode, owner scope and retained Original rollback receipt. An uncertain
+   bootstrap retains HOLD and cannot be retried blindly.
+
+## Native phase sequence; one F35 reservation and fresh JIT check per effect
+
+1. **Original STOP**: `host.stop()`; require old exact
+   `Generation(boot,pid,start_ticks)` retired, cgroup empty, listener absent,
+   no pending systemd job, original bytes/receipt still anchored.
+2. **Held**: `E8NativeFiles.prepare_held(op)` writes pinned Held pending
+   bytes/receipt (fsync); `E8NativeFixedHostFileSide.select_candidate()`
+   does true AF CAS; two native post-CAS readbacks; guarded
+   `host.reload_manager(); host.start()`; prove actual Held loaded e8
+   process+port+readiness and new independent PID generation.
+3. **Held→Ready**: stop Held and prove retirement; stage real
+   `prepare_ready_from_held(op,held_sha)`; AF native
+   `select_ready_candidate()`; two true Ready disk readings; reload/start
+   guarded manager; independently prove Ready process/executable/port.
+4. **Normal staged under same Ready callback**: *after* Ready
+   `Outcome(OBSERVED)` and two Ready/process observations, but **before**
+   F35 persists that Ready receipt, separately revalidate the SAME F35 guard
+   and call **real** `prepare_normal(op,ready_sha,original_sha)`. Capture
+   actual inode-bound Normal receipt SHA, then perform two native reads proving
+   Ready active, identical actual PID/manager/restart policy/listener, and
+   immutable Normal pending+receipt. F35 then persists Ready OBSERVED.
+   Construct NormalPolicyPhasePlan/P request from those real stored receipts,
+   never an expected digest or a value invented at P.
+5. **P**: guarded `host.publish_normal_policy()` delegates actual AF native
+   Normal CAS with pinned receipt. Two native file readbacks must show
+   Normal selected, correct retained Ready/Normal anchors and custody,
+   manager daemon-reload **pending**, while previously started Ready PID,
+   loaded artifact, listener and Restart policy remain unchanged.
+6. **N**: guarded `host.reload_manager()` (NO restart), then two genuine
+   native effective `Restart=on-failure` policy readings, unchanged Ready
+   PID/startticks, cgroup, listener and loaded e8 code. Only original
+   authenticated exact-result SQL receipt and original requester ACK allows
+   F35 terminal release.
+
+## Recovery, explicitly distinct from SQL/DB restore
+
+- **Before P, from stopped Held:** AF original
+  `E8NativeCustodyReader.recover_original_from_held(op,held_sha,original_sha)`,
+  never a Ready preimage. Two independent native Original reads before
+  separate guarded manager reload/start.
+- **Before P, from stopped Ready:** real
+  `E8NativeFiles.recover_original_before_p(op,ready_sha,original_sha)`;
+  when Normal was staged but not published, this must first durably CANCEL
+  exact pinned Normal pending inode and preserve cancellation intent/done,
+  then restore Original; unknown extras or ambiguous partial cancellation
+  => HOLD and external reconcile only. Double original FD readback, then
+  manager reload/start, prove original executable/wheel/port and NEW generation.
+- **After P/C3, including lost Ready before N:** stop still running Normal-
+  published Ready and prove retirement. Native C3 callback-only authenticated
+  `current_c3_phase_receipt(exact_request)` is fetched *inside* guarded
+  `E8FixedHostFileEffects.recover_published_normal()` one-time actual
+  anchored AF CAS. Double independently reopened original native file/inode
+  and custody reads BEFORE separately guarded daemon reload or restart.
+  Then original manager reload/start, reobserve Original loaded executable,
+  new non-retired PID/startticks, original port ownership, no pending jobs.
+  Final original SQL native-result receipt + same-request authenticated
+  requester ACK must be independently re-read. No automatic retry.
+- Any lost guard, missing receipt, late selector drift, alternative UID,
+  competing writer, uncertain disk/process effect or SQL result: **HOLD**,
+  keep recovery/phase journal and the original supervisor/rollback custody.
+  Never silently continue to the next phase or restart a candidate.
+
+## Remaining acceptance evidence (do not misstate)
+
+- AF227 #1062 must provide trustworthy reusable native recovered
+  Held/Ready/Normal role SHA readers across executor restart, Ready receipt
+  stable during Normal pending stage, and pre-P staged Normal cancellation.
+- F35 #2574 manual original owner claim, continuous actual exclusion, fixed
+  SQL backend and native ACK are in F35 ownership. AIs are not the authority.
+- #943 exact original MCP 0.1.200 source+wheel attestation, local armed
+  rollback, independent serving process/port readback and reversion proof.
+- A single **new, fully disposable** real Linux user-systemd + AF227 native
+  CAS/receipt + authentic F35 callback (not a forwarding-only fake) exercise
+  must pass both pre-P and post-P paths, with original files, process and port
+  independently proven after restoration, BEFORE any live API switch.
+  GitHub main source acceptance and partial CI are not that proof.

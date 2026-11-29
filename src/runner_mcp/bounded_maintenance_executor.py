@@ -1042,13 +1042,25 @@ class BoundedMaintenanceExecutor:
                 need_daemon_reload=True,
             ),
         )
+        # The native Original CAS may itself cause systemd to auto-load the
+        # restored unit, exactly as STOP can auto-load published Normal.
+        # Accept only the pinned maintenance policy and its Restart=no
+        # preimage; a mismatched/stale policy remains HOLD before restart.
+        auto_original_disk = replace(
+            expected_original_disk,
+            observation=replace(
+                expected_original_disk.observation, need_daemon_reload=False,
+            ),
+            effective_restart="no",
+            policy_digest=plan.profile.maintenance_policy_digest,
+        )
         disk = self._host.observe_policy()
         disk_readback = self._host.observe_policy()
         if (
             not _policy_sample(disk)
             or not _policy_sample(disk_readback)
-            or disk != expected_original_disk
-            or disk_readback != expected_original_disk
+            or disk not in (expected_original_disk, auto_original_disk)
+            or disk_readback != disk
             or self._host.generation_absent(ready) is not True
         ):
             return Outcome("HOLD", "recovery-original-disk-unproved", True)

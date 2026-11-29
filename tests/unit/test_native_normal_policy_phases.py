@@ -144,7 +144,7 @@ def test_p_then_n_same_ready_process_no_restart_or_stop():
 def test_missing_or_invalid_owner_evidence_cannot_invoke_native_actor(phase_request, plan):
     host = NativeHost(P_SAMPLE if phase_request.phase is Phase.CONFIRM_NORMAL_POLICY else BEFORE)
     gate = OnceAuthority()
-    result = run(host, gate, request, plan)
+    result = run(host, gate, phase_request, plan)
     assert result.state == "BLOCKED" and result.attempted is False
     assert host.calls == [] and gate.calls == []
 

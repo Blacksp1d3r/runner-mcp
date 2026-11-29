@@ -340,9 +340,15 @@ def test_stage_requires_exact_plan_confirmation_before_mutation(
 
 
 @pytest.mark.parametrize("asset_id", ["AF-HOST-0000", "AF-VM-0004"])
+@pytest.mark.parametrize("onboarding_mode", ["legacy", "missing", "timeout", "override"])
 def test_stage_reuses_existing_installer_and_remains_unactivated(
     asset_id: str, manifest: Path, source: tuple[Path, str, str], tmp_path: Path,
+    onboarding_mode: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("RUNNER_MCP_CONFIG_DIR", raising=False)
+    with_onboarding_status = onboarding_mode != "legacy"
+    if onboarding_mode == "override":
+        monkeypatch.setenv("RUNNER_MCP_CONFIG_DIR", "/PRIVATE/explicit-config")
     payload = json.loads(manifest.read_text())
     payload["asset_id"] = asset_id
     manifest.write_text(json.dumps(payload), encoding="utf-8")
@@ -354,6 +360,26 @@ def test_stage_reuses_existing_installer_and_remains_unactivated(
         observed_commands.append(args)
         assert kw["check"] is False
         assert kw["stdin"] is subprocess.DEVNULL
+        if args[-2:] == ["agent-bus", "status"]:
+            assert with_onboarding_status
+            assert args == [
+                str(expected.stage_root / "runtime" / "venv" / "bin" / "runner-mcp"),
+                "--config-dir", str(home / ".config" / "runner-mcp"),
+                "agent-bus", "status",
+            ]
+            assert kw["stdout"] is subprocess.PIPE
+            assert kw["stderr"] is subprocess.DEVNULL
+            assert kw["env"]["HOME"] == str(home)
+            assert (expected.stage_root / "stage-result.json").is_file()
+            assert onboarding_mode != "override"
+            if onboarding_mode == "timeout":
+                raise subprocess.TimeoutExpired("status", 15)
+            return subprocess.CompletedProcess(
+                args, 0, stdout=(
+                    b"base_config_not_initialized\n"
+                    b"Next: run runner-mcp setup locally with an approved real project.\n"
+                ),
+            )
         assert kw["stdout"] is subprocess.DEVNULL
         assert kw["stderr"] is subprocess.DEVNULL
         assert kw["env"]["PATH"] == "/usr/bin:/bin"
@@ -374,9 +400,27 @@ def test_stage_reuses_existing_installer_and_remains_unactivated(
     result = bootstrap.stage_local_runner_mcp(
         manifest, source[0], accept_digest=expected.digest,
         home=home, machine_digest="a" * 64, runner=fake_runner,
+        with_onboarding_status=with_onboarding_status,
     )
 
-    assert len(observed_commands) == 3
+    assert len(observed_commands) == (4 if onboarding_mode in {"missing", "timeout"} else 3)
+    if with_onboarding_status:
+        assert result["schema_version"] == "runner-mcp/local-host-stage-closeout/v1"
+        advisory = result["onboarding"]
+        if onboarding_mode == "missing":
+            assert advisory["base_config"] == "NOT_INITIALIZED"
+            assert advisory["next_action"] == "OWNER_LOCAL_SETUP_WITH_APPROVED_REAL_PROJECT"
+        else:
+            assert advisory["base_config"] == "UNKNOWN"
+            assert advisory["next_action"] == "REVIEW_EXISTING_CONFIGURATION"
+        assert "/PRIVATE/explicit-config" not in json.dumps(advisory)
+        assert advisory["operator_uid"] == bootstrap.os.geteuid()
+        assert advisory["stage_source_commit"] == source[1]
+        assert advisory["setup_performed"] is False
+        assert advisory["activation_authorized"] is False
+        assert advisory["original_client_ack"] is False
+        assert not (home / ".config").exists()
+        result = result["stage_result"]
     assert observed_commands[0] == ["/usr/bin/bash", str(expected.stage_root / "build-source" / "install.sh")]
     assert observed_commands[0][-1] != str(source[0] / "install.sh")
     assert not _git(source[0], "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
@@ -386,6 +430,7 @@ def test_stage_reuses_existing_installer_and_remains_unactivated(
     assert result["original_client_ack"] is False
     marker = expected.stage_root / "stage-result.json"
     assert json.loads(marker.read_text()) == result
+    assert marker.read_bytes() == json.dumps(result, sort_keys=True).encode() + b"\n"
     assert marker.stat().st_mode & 0o777 == 0o600
     with pytest.raises(bootstrap.LocalBootstrapError, match="stage_already_present"):
         _plan(manifest, source, tmp_path)
@@ -701,3 +746,150 @@ def test_vanished_venv_prerequisite_does_not_create_stage(
             home=home, machine_digest="a" * 64,
         )
     assert not expected.stage_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "base", "relay"),
+    [
+        (0, b"not configured\n", "INITIALIZED", "NOT_CONFIGURED"),
+        (0, b"configured\n", "INITIALIZED", "CONFIGURED"),
+        (2, b"base_config_not_initialized\n", "UNKNOWN", "UNKNOWN"),
+        (0, b"base_config_not_initialized\n", "UNKNOWN", "UNKNOWN"),
+        (0, b"private synthetic credential", "UNKNOWN", "UNKNOWN"),
+        (0, None, "UNKNOWN", "UNKNOWN"),
+    ],
+)
+def test_stage_onboarding_advisory_accepts_only_known_readonly_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code, output, base, relay,
+) -> None:
+    monkeypatch.delenv("RUNNER_MCP_CONFIG_DIR", raising=False)
+    seen = []
+
+    def observe(args, **kwargs):
+        seen.append(args)
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["stdout"] is subprocess.PIPE
+        assert kwargs["stderr"] is subprocess.DEVNULL
+        assert kwargs["timeout"] == 15
+        return subprocess.CompletedProcess(args, code, stdout=output)
+
+    result = bootstrap._stage_onboarding_advisory(
+        tmp_path / "stage" / "runner-mcp", home=tmp_path,
+        environment={"PATH": "/usr/bin:/bin"}, source_commit="a" * 40,
+        runner=observe,
+    )
+    assert len(seen) == 1 and seen[0][-2:] == ["agent-bus", "status"]
+    assert result["base_config"] == base
+    assert result["relay_configuration"] == relay
+    assert result["next_action"] == "REVIEW_EXISTING_CONFIGURATION"
+    assert result["activation_authorized"] is False
+    assert result["setup_performed"] is False
+    assert "private synthetic credential" not in json.dumps(result)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_stage_onboarding_does_not_inspect_explicit_config_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RUNNER_MCP_CONFIG_DIR", "/PRIVATE/explicit-config")
+
+    def never_probe(*_args, **_kwargs):
+        raise AssertionError("explicit configuration must not be inspected")
+
+    result = bootstrap._stage_onboarding_advisory(
+        tmp_path / "stage" / "runner-mcp", home=tmp_path,
+        environment={"PATH": "/usr/bin:/bin"}, source_commit="a" * 40,
+        runner=never_probe,
+    )
+    assert result["base_config"] == "UNKNOWN"
+    assert result["base_config_scope"] == "explicit_override_not_inspected"
+    assert result["next_action"] == "REVIEW_EXISTING_CONFIGURATION"
+    assert "/PRIVATE/explicit-config" not in json.dumps(result)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("error", [OSError("private detail"), subprocess.TimeoutExpired("probe", 15)])
+def test_stage_onboarding_probe_error_is_advisory_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error,
+) -> None:
+    monkeypatch.delenv("RUNNER_MCP_CONFIG_DIR", raising=False)
+
+    def unavailable(*_args, **_kwargs):
+        raise error
+
+    result = bootstrap._stage_onboarding_advisory(
+        tmp_path / "stage" / "runner-mcp", home=tmp_path,
+        environment={}, source_commit="a" * 40, runner=unavailable,
+    )
+    assert result["base_config"] == "UNKNOWN"
+    assert result["next_action"] == "REVIEW_EXISTING_CONFIGURATION"
+    assert result["activation_authorized"] is False
+    assert "private detail" not in json.dumps(result)
+
+@pytest.mark.parametrize("case", ["absent", "empty_private", "unsafe_mode", "partial", "symlink"])
+def test_stage_onboarding_matches_actual_cli_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, case: str,
+) -> None:
+    """Exercise the real strict reader, not just duplicated canned text."""
+    from runner_mcp.cli import main
+
+    monkeypatch.delenv("RUNNER_MCP_CONFIG_DIR", raising=False)
+    home = tmp_path / "owner-home"
+    config = home / ".config" / "runner-mcp"
+    if case == "symlink":
+        config.parent.mkdir(parents=True)
+        config.symlink_to(tmp_path / "missing")
+    elif case != "absent":
+        config.mkdir(parents=True, mode=0o700)
+        if case == "unsafe_mode":
+            config.chmod(0o755)
+        elif case == "partial":
+            env = config / "runner-mcp.env"
+            env.write_text("EMPTY=1\n", encoding="utf-8")
+            env.chmod(0o600)
+    before = sorted((p, p.lstat().st_mode, p.lstat().st_size) for p in tmp_path.rglob("*"))
+    missing = case in {"absent", "empty_private"}
+    rc = main(["--config-dir", str(config), "agent-bus", "status"])
+    actual = capsys.readouterr()
+    assert rc == (0 if missing else 2)
+    if missing:
+        assert actual.err == ""
+    else:
+        assert actual.out == ""
+
+    def observed_cli(args, **_kwargs):
+        assert args[1:] == ["--config-dir", str(config), "agent-bus", "status"]
+        return subprocess.CompletedProcess(args, rc, stdout=actual.out.encode())
+
+    result = bootstrap._stage_onboarding_advisory(
+        tmp_path / "stage" / "runner-mcp", home=home,
+        environment={}, source_commit="a" * 40, runner=observed_cli,
+    )
+    assert result["base_config"] == ("NOT_INITIALIZED" if missing else "UNKNOWN")
+    assert result["next_action"] == (
+        "OWNER_LOCAL_SETUP_WITH_APPROVED_REAL_PROJECT" if missing
+        else "REVIEW_EXISTING_CONFIGURATION"
+    )
+    assert sorted(
+        (p, p.lstat().st_mode, p.lstat().st_size) for p in tmp_path.rglob("*")
+    ) == before
+
+
+@pytest.mark.parametrize("flag", [[], ["--with-onboarding-status"]])
+def test_stage_cli_opt_in_preserves_default_receipt(monkeypatch, capsys, flag):
+    seen = []
+
+    def staged(_manifest, _source, **kwargs):
+        seen.append(kwargs["with_onboarding_status"])
+        return {"example_receipt": True}
+
+    monkeypatch.setattr(bootstrap, "stage_local_runner_mcp", staged)
+    assert bootstrap.main([
+        "stage", "--manifest", "/PRIVATE/manifest.json",
+        "--source", "/PRIVATE/source", "--accept-plan", "a" * 64,
+        *flag,
+    ]) == 0
+    assert seen == [bool(flag)]
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"example_receipt": True}
+    assert output.err == ""

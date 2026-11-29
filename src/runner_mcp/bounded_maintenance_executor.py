@@ -491,6 +491,27 @@ class NormalConfirmationEvidence:
     readback: PolicySample
 
 
+def _af227_role_receipt_is_distinct(
+    binding: Binding, profile: NormalPolicyProfile, receipt: object,
+) -> bool:
+    """Do not accept a role-phase receipt from a native pin/custody domain."""
+    promotion = binding.promotion
+    return (
+        _digest(receipt) and promotion is not None
+        and receipt not in (
+            binding.plan_digest,
+            binding.original.selector_digest, binding.original.artifact_digest,
+            binding.candidate.selector_digest, binding.candidate.artifact_digest,
+            binding.receipt_digest,
+            promotion.ready.selector_digest, promotion.ready.artifact_digest,
+            promotion.receipt_digest,
+            profile.release.selector_digest, profile.release.artifact_digest,
+            profile.custody_receipt_digest,
+            profile.maintenance_policy_digest, profile.normal_policy_digest,
+        )
+    )
+
+
 def af227_publication_evidence_matches(
     binding: Binding, profile: NormalPolicyProfile,
     ready_receipt_digest: str, ready_request: Request,
@@ -507,11 +528,7 @@ def af227_publication_evidence_matches(
         _normal_policy_profile(binding, profile)
         and binding.listener_required is True
         and profile.normal_force_restart_empty is True
-        and _digest(ready_receipt_digest)
-        and ready_receipt_digest not in (
-            binding.receipt_digest, binding.promotion.receipt_digest,
-            profile.custody_receipt_digest,
-        )
+        and _af227_role_receipt_is_distinct(binding, profile, ready_receipt_digest)
         and _valid_request(binding, ready_request)
         and ready_request.phase is Phase.START_READY_CANDIDATE
         and _outcome(ready_outcome)
@@ -565,11 +582,8 @@ def af227_normal_policy_evidence_matches(
             binding, profile, ready_receipt_digest, ready_request, ready_outcome,
             publication,
         )
-        and _digest(publication_receipt_digest)
-        and publication_receipt_digest not in (
-            ready_receipt_digest, binding.receipt_digest,
-            binding.promotion.receipt_digest, profile.custody_receipt_digest,
-        )
+        and _af227_role_receipt_is_distinct(binding, profile, publication_receipt_digest)
+        and publication_receipt_digest != ready_receipt_digest
         and type(confirmation) is NormalConfirmationEvidence
         and _binding(confirmation.binding)
         and _digest(confirmation.prior_publication_receipt_digest)

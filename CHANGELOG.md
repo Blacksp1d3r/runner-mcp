@@ -1,3 +1,15 @@
+## 0.1.222 — #341 authentic F35 durable observed-phase receipt bridge (SOURCE ONLY)
+
+- Reuse the existing F35 manual owner's `observed_phase_receipt(request)`
+  for genuine fsynced Held/Ready/P journal digests. Require exact owner-bound
+  request, OBSERVED phase outcome and two stable independent native process,
+  manager and AF227 retained-custody readbacks. Do not infer digest from disk
+  receipt equality or introduce a new issuer, journal or updater.
+- Qualified direct tests on aifordable-lab using pinned merged 0.1.221,
+  AF227 e8 native actor #1062 and F35 #2574: 36/36 + 13/13 source tests;
+  NOT a live original API/candidate cutover or authentic full-stack acceptance.
+- Source-only: original serving Runner-MCP 0.1.200, API and SQL not modified.
+
 ## 0.1.221 — #341 AF227 owner native FixedHost composition (SOURCE ONLY)
 
 - One concrete original-owner `AF227OwnerFixedHost` composes the existing

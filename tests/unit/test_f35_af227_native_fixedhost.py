@@ -470,3 +470,83 @@ def test_native_ready_receipt_is_prepared_after_held_before_promotion(tmp_path, 
     assert instance._binding.promotion == valid
     with pytest.raises(NativeManagerUnproved, match="Ready promotion receipt mismatch"):
         instance.bind_prepared_promotion(valid, previous=result)
+
+
+def test_read_actual_f35_observed_journal_sha_only_for_exact_live_phase(
+    tmp_path, monkeypatch,
+):
+    instance, _files, authority = host(tmp_path)
+    current = request(instance._binding, Phase.START_READY_CANDIDATE)
+    observation = current.expected_before
+    journal_sha = sha(b"actual-written-f35-observed-event")
+    requests = []
+
+    monkeypatch.setattr(instance, "observe", lambda: observation)
+
+    def genuine_journal(req):
+        requests.append(req)
+        assert req is current
+        return journal_sha
+
+    monkeypatch.setattr(
+        authority, "observed_phase_receipt", genuine_journal, raising=False,
+    )
+    outcome = Outcome(
+        "OBSERVED", "phase-postcondition-proved", True, observation,
+    )
+    assert instance.observed_phase_receipt(current, outcome) == journal_sha
+    assert requests == [current]
+
+    for invalid in (
+        Outcome("BLOCKED", "preimage-drift", False),
+        Outcome("HOLD", "native-uncertain", True, observation),
+        Outcome("OBSERVED", "phase-postcondition-proved", False, observation),
+        Outcome("OBSERVED", "phase-postcondition-proved", True, None),
+    ):
+        with pytest.raises(
+            NativeManagerUnproved, match="authenticated observed F35",
+        ):
+            instance.observed_phase_receipt(current, invalid)
+    assert requests == [current]
+
+    monkeypatch.setattr(
+        instance, "observe", lambda: replace(observation, listener="owned"),
+    )
+    with pytest.raises(NativeManagerUnproved, match="differs from native"):
+        instance.observed_phase_receipt(current, outcome)
+    assert requests == [current]
+
+    monkeypatch.setattr(instance, "observe", lambda: observation)
+    monkeypatch.setattr(
+        authority, "observed_phase_receipt",
+        lambda _req: instance._binding.receipt_digest,
+    )
+    with pytest.raises(NativeManagerUnproved, match="phase receipt unproved"):
+        instance.observed_phase_receipt(current, outcome)
+
+
+def test_stale_and_wrong_role_cannot_read_f35_observed_receipt(
+    tmp_path, monkeypatch,
+):
+    instance, _files, authority = host(tmp_path)
+    current = request(instance._binding, Phase.START_CANDIDATE)
+    monkeypatch.setattr(instance, "observe", lambda: current.expected_before)
+    monkeypatch.setattr(
+        authority, "observed_phase_receipt",
+        lambda _req: sha(b"f35-last-observed"),
+        raising=False,
+    )
+    outcome = Outcome(
+        "OBSERVED", "phase-postcondition-proved", True, current.expected_before,
+    )
+    assert instance.observed_phase_receipt(current, outcome) == sha(
+        b"f35-last-observed",
+    )
+    wrong_phase = replace(current, phase=Phase.STOP_ORIGINAL)
+    with pytest.raises(NativeManagerUnproved, match="authenticated observed F35"):
+        instance.observed_phase_receipt(wrong_phase, outcome)
+    wrong_binding = replace(
+        current, binding=replace(current.binding, fence=123),
+    )
+    with pytest.raises(NativeManagerUnproved, match="authenticated observed F35"):
+        instance.observed_phase_receipt(wrong_binding, outcome)

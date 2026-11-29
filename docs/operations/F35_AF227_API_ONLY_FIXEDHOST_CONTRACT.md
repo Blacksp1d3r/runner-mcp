@@ -154,6 +154,32 @@ C3 head do not each imply a live systemd/SQL operation.
   independently proven after restoration, BEFORE any live API switch.
   GitHub main source acceptance and partial CI are not that proof.
 
+## Verified F35 observed phase journal receipt (no invented lineage)
+
+The **existing** `ManualSingleHostAPIAuthority.observed_phase_receipt(request)`
+added by F35 #2574 returns ONLY its latest already-OBSERVED fsynced journal
+record under the original owner lock + original SQL claim, with one original
+phase, binding, issuer and JIT custody. It is not the AF227 native inode
+receipt and never grants a new permission to execute.
+
+Runner-MCP #341 uses `host.observed_phase_receipt(request, outcome)` immediately
+after `BoundedMaintenanceExecutor.execute` returns authentic OBSERVED for:
+- `START_CANDIDATE`: retain F35's real durable Held receipt for the later
+  `PromotionLineage.prior_receipt_digest` before binding the actual staged
+  Ready inode receipt to `Promotion`;
+- `START_READY_CANDIDATE`: retain the original F35 Ready receipt for
+  `NormalPolicyPhasePlan.ready_receipt_digest` before binding Normal;
+- `PUBLISH_NORMAL_POLICY`: retain the original P journal digest for
+  the later `NormalPolicyPhasePlan.publication_receipt_digest`.
+
+Each call proves the exact request belongs to the original owner binding, the
+Outcome is OBSERVED with the proper executor postcondition, and TWO fresh
+native process/filesystem observations equal the Outcome. F35 then validates
+its own journal, lock, SQL claim, phase and last observed result. Wrong
+phase/fence, HOLD, native drift and unrecognized SHA are rejected. Call before
+any subsequent phase: a historical receipt is intentionally not fetched from
+an assumed journal index. This is one narrow bridge, not a duplicate authority.
+
 ## 29 November 2026 — isolated test location and exact source limits
 
 The exploratory public GitHub-hosted Runner-MCP cross-repo job was removed:

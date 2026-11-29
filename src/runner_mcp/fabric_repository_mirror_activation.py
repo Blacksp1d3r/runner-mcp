@@ -72,8 +72,10 @@ class FabricRepositoryMirrorActivator:
         self.config_dir = config_dir.expanduser().resolve()
         self.github_token = github_token
 
-    def activate(self) -> dict[str, Any]:
+    def activate(self, *, first_iit_source_only: bool = False) -> dict[str, Any]:
         self.safety.assert_action_allowed(ActionClass.BACKUP)
+        if type(first_iit_source_only) is not bool:
+            raise FabricRepositoryMirrorActivationError("mirror-activation-scope-invalid")
         _require_private_dir(self.config_dir, require_writable=True)
         _require_private_dir(_INVENTORY_ROOT, require_writable=True)
         _require_private_dir(_MIRROR_ROOT, require_writable=True)
@@ -97,17 +99,45 @@ class FabricRepositoryMirrorActivator:
             for existing in (desired_file, git_config):
                 if existing.exists() or existing.is_symlink():
                     _require_private_file(existing)
-        _ensure_private_child_dir(private_dir, self.config_dir)
-
+        # The first IIT source trial needs exactly the fixed AIfordable mirror.
+        # The existing default retains all eleven managed repositories.  Never
+        # accept a repository name, path, or scope from the caller.
+        desired_state = _DESIRED_STATE
+        if first_iit_source_only:
+            first = [
+                entry for entry in _DESIRED_STATE["repositories"]
+                if entry["repository"] == "Blacksp1d3r/AIfordable"
+            ]
+            if len(first) != 1:
+                raise FabricRepositoryMirrorActivationError(
+                    "mirror-activation-scope-invalid"
+                )
+            desired_state = {
+                "schemaVersion": _DESIRED_STATE["schemaVersion"],
+                "repositories": first,
+            }
         desired_content = (
             json.dumps(
-                _DESIRED_STATE,
+                desired_state,
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=True,
             )
             + "\n"
         )
+        if first_iit_source_only and desired_file.exists():
+            try:
+                existing_content = desired_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                raise FabricRepositoryMirrorActivationError(
+                    "private-file-unavailable"
+                ) from exc
+            if existing_content != desired_content:
+                raise FabricRepositoryMirrorActivationError(
+                    "mirror-activation-existing-scope-conflict"
+                )
+
+        _ensure_private_child_dir(private_dir, self.config_dir)
         _write_private_exact(desired_file, desired_content)
 
         encoded = base64.b64encode(

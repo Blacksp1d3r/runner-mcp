@@ -921,7 +921,25 @@ class BoundedMaintenanceExecutor:
                     if not _valid_request(
                         binding, replace(request, expected_before=before)
                     ) or before != request.expected_before:
-                        receipt = Outcome("BLOCKED", "preimage-drift")
+                        # C3: Normal is already published on disk but Ready
+                        # vanished before N. Retain the same Fabric operation
+                        # for owner reconciliation; do NOT restart Normal here.
+                        if (
+                            request.phase is Phase.CONFIRM_NORMAL_POLICY
+                            and self._normal_plan is not None
+                            and _observation(before)
+                            and before.selector_digest
+                            == self._normal_plan.profile.release.selector_digest
+                            and before.generation is None
+                            and before.cgroup_empty is True
+                            and before.listener == "absent"
+                            and before.state == "inactive"
+                        ):
+                            receipt = Outcome(
+                                "HOLD", "post-publication-ready-generation-lost",
+                            )
+                        else:
+                            receipt = Outcome("BLOCKED", "preimage-drift")
                         return receipt
                     phase = request.phase
                     if phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY):

@@ -175,11 +175,17 @@ class OriginalOwnerUserSystemd:
             pid = int(before["MainPID"])
             group = before["ControlGroup"]
             if group:
+                if self._last_group is not None and group != self._last_group:
+                    raise NativeManagerUnproved("original unit cgroup identity drift")
                 self._last_group = group
             if not group:
                 group = self._last_group or ""
             if not group:
                 raise NativeManagerUnproved("retired original cgroup identity unproved")
+            if self._netns is not None and (
+                os.readlink(self._proc / "self/ns/net") != self._netns
+            ):
+                raise NativeManagerUnproved("previous owner listener namespace no longer observed")
             members = self._group_members(group)
             inodes = self._listening_inodes()
             if before["ActiveState"] == "active":

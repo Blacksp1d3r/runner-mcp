@@ -60,11 +60,18 @@ class NativePostPHost:
 
     def recover_published_normal(self):
         self.calls.append("recover-post-p")
+        if self.drift == "original-disk-not-restored":
+            return
         restored = replace(
             STOPPED_AFTER_P,
             selector_digest=BINDING.original.selector_digest,
             custody=CustodyProof(CustodyState.ORIGINAL, BINDING.receipt_digest),
         )
+        if self.drift == "wrong-original-custody":
+            other_receipt = "0" * 64 if BINDING.receipt_digest != "0" * 64 else "1" * 64
+            restored = replace(
+                restored, custody=CustodyProof(CustodyState.ORIGINAL, other_receipt),
+            )
         self.sample = replace(P_SAMPLE, observation=restored)
         if self.fail_after == "recover":
             raise OSError("effect possible")
@@ -205,6 +212,20 @@ def test_native_effect_failure_retains_hold_without_automatic_second_attempt(eff
     result = run(host, OnceAuthority(), req)
     assert result.state == "HOLD" and result.attempted
     assert host.calls.count(effect if effect != "recover" else "recover-post-p") <= 1
+
+
+@pytest.mark.parametrize("drift", [
+    "original-disk-not-restored",
+    "wrong-original-custody",
+])
+def test_post_p_original_disk_unproved_never_reloads_manager(drift):
+    """An incomplete native CAS must HOLD before manager reload, not after it."""
+    host = NativePostPHost(replace(P_SAMPLE, observation=STOPPED_AFTER_P))
+    host.absent.add(READY)
+    host.drift = drift
+    result = run(host, OnceAuthority(), RESTORE_REQUEST)
+    assert result == Outcome("HOLD", "recovery-original-disk-unproved", True)
+    assert host.calls == ["recover-post-p"]
 
 
 def test_post_p_recovery_selector_drift_after_reload_never_starts():

@@ -1,3 +1,19 @@
+## 0.1.218 — #341 verify Original disk before post-P C3 manager reload (SOURCE ONLY)
+
+- After the separately admitted AF227 native post-P file-only Original recovery,
+  verify two identical readbacks of the exact retained Original selector and
+  custody receipt while the manager still runs its maintenance policy.
+- If the native CAS silently changes nothing, reports another custody receipt,
+  or the retired Ready generation is not demonstrably absent, return HOLD
+  **without daemon-reload or start**. Normal, proved C3 recovery retains the
+  existing separately guarded reload and start.
+- Two focused synthetic negative tests distinguish an incomplete disk restore
+  and a wrong native receipt. The actual AF227 owner adapter, package identity,
+  original-host C3, Fabric issuer/witness and requester ACK remain unqualified;
+  no live migration, host action, new store, service, or dependency.
+
+---
+
 ## 0.1.214 — #341 distinct C3 post-P original recovery (SOURCE ONLY)
 
 - Extend the existing bounded maintenance executor with two distinct private

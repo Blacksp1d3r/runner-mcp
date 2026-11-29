@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -125,6 +126,19 @@ class StagedFiles:
         )
 
 
+    def prepare_ready_from_held(self, op: str, held_sha256: str):
+        assert op == "original-owner-test-1"
+        assert held_sha256 == sha(b"held-native-receipt")
+        with (self.root / "ready.pending").open("xb") as f:
+            f.write(b"disposable-ready-native-file")
+            f.flush()
+            os.fsync(f.fileno())
+        self.writes.append("ready-prepare")
+        return SimpleNamespace(
+            receipt_sha256=sha(b"real-ready-from-held"),
+            disk="HELD_ACTIVE_READY_PENDING",
+        )
+
     def prepare_normal(self, op: str, ready_sha256: str, original_sha256: str):
         assert op == "original-owner-test-1"
         assert ready_sha256 == sha(b"ready-native-receipt")
@@ -151,8 +165,9 @@ class RealDisposableSide:
 
 
 
-def host(tmp_path, *, authority=None, files=None, sample=None):
-    binding = owner_binding()
+def host(tmp_path, *, authority=None, files=None, sample=None, binding=None):
+    if binding is None:
+        binding = owner_binding()
     if sample is None:
         sample = AF227NativeDiskObservation(
             operation=binding.operation, profile="original",
@@ -392,3 +407,66 @@ def test_prepared_normal_profile_requires_actual_native_role_receipt(tmp_path, m
     assert instance._normal_profile == valid
     with pytest.raises(NativeManagerUnproved, match="receipt mismatch"):
         instance.bind_prepared_normal_profile(valid)
+
+
+def test_native_ready_receipt_is_prepared_after_held_before_promotion(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    binding = replace(owner_binding(), promotion=None)
+    instance, files, authority = host(tmp_path, binding=binding)
+    instance._held_sha = sha(b"held-native-receipt")
+    held = Observation(
+        target=binding.target, manager=binding.manager,
+        boot=binding.original_generation.boot,
+        selector_digest=binding.candidate.selector_digest,
+        generation=Generation(binding.original_generation.boot, 24004, 3100),
+        artifact_digest=binding.candidate.artifact_digest,
+        listener="owned", cgroup_empty=False, pending_jobs=0,
+        unit_loaded=True, state="active", readiness="held",
+        custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+    )
+    monkeypatch.setattr(instance, "observe", lambda: held)
+
+    def disk():
+        assert (tmp_path / "ready.pending").is_file() or not files.writes
+        return AF227NativeDiskObservation(
+            operation=binding.operation, profile="held",
+            selector_digest=binding.candidate.selector_digest,
+            custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+            held_receipt_sha256=sha(b"held-native-receipt"),
+            ready_receipt_sha256=(
+                sha(b"real-ready-from-held")
+                if (tmp_path / "ready.pending").exists()
+                else None
+            ),
+        )
+
+    monkeypatch.setattr(instance, "_disk", disk)
+    req = request(binding, Phase.START_CANDIDATE)
+    result = instance.executor_authority().execute_once(
+        req, lambda _guard: Outcome("OBSERVED", "phase-postcondition-proved", True, held),
+    )
+    assert result.state == "OBSERVED"
+    assert (tmp_path / "ready.pending").read_bytes() == b"disposable-ready-native-file"
+    assert files.writes == ["ready-prepare"]
+    assert authority.calls >= 3
+
+    native = types.ModuleType("aifordable_api.af227_e8_native_files")
+    native.READY_HASH = sha(b"ready")
+    namespace = types.ModuleType("aifordable_api")
+    namespace.__path__ = []
+    monkeypatch.setitem(sys.modules, "aifordable_api", namespace)
+    monkeypatch.setitem(sys.modules, "aifordable_api.af227_e8_native_files", native)
+    valid = Promotion(
+        Release(native.READY_HASH, binding.candidate.artifact_digest),
+        sha(b"real-ready-from-held"),
+    )
+    forged = Promotion(valid.ready, sha(b"unrelated-future-ready"))
+    with pytest.raises(NativeManagerUnproved, match="Ready promotion receipt mismatch"):
+        instance.bind_prepared_promotion(forged, previous=result)
+    admitted = instance.bind_prepared_promotion(valid, previous=result)
+    assert admitted.promotion == valid
+    assert instance._binding.promotion == valid
+    with pytest.raises(NativeManagerUnproved, match="Ready promotion receipt mismatch"):
+        instance.bind_prepared_promotion(valid, previous=result)

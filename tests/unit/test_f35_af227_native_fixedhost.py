@@ -476,6 +476,63 @@ def test_native_ready_receipt_is_prepared_after_held_before_promotion(tmp_path, 
         instance.bind_prepared_promotion(valid, previous=result)
 
 
+@pytest.mark.parametrize(
+    "transient_samples,expected_state",
+    [(1, "OBSERVED"), (100, "HOLD")],
+)
+def test_start_held_ready_staging_bounded_observation_race(
+    tmp_path, monkeypatch, transient_samples, expected_state,
+):
+    """Retry readbacks, never restart Held or replay the native Ready write."""
+    binding = replace(owner_binding(), promotion=None)
+    instance, files, authority = host(tmp_path, binding=binding)
+    instance._held_sha = sha(b"held-native-receipt")
+    held = Observation(
+        target=binding.target, manager=binding.manager,
+        boot=binding.original_generation.boot,
+        selector_digest=binding.candidate.selector_digest,
+        generation=Generation(binding.original_generation.boot, 24042, 3200),
+        artifact_digest=binding.candidate.artifact_digest,
+        listener="owned", cgroup_empty=False, pending_jobs=0,
+        unit_loaded=True, state="active", readiness="held",
+        custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+    )
+    transient = replace(held, pending_jobs=1)
+    count = {"reads": 0}
+
+    def observe():
+        count["reads"] += 1
+        return transient if count["reads"] <= transient_samples else held
+
+    monkeypatch.setattr(instance, "observe", observe)
+
+    def disk():
+        pending = (tmp_path / "ready.pending").exists()
+        return AF227NativeDiskObservation(
+            operation=binding.operation, profile="held",
+            selector_digest=binding.candidate.selector_digest,
+            custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+            held_receipt_sha256=sha(b"held-native-receipt"),
+            ready_receipt_sha256=sha(b"real-ready-from-held") if pending else None,
+        )
+
+    monkeypatch.setattr(instance, "_disk", disk)
+    result = instance.executor_authority().execute_once(
+        request(binding, Phase.START_CANDIDATE),
+        lambda _guard: Outcome("OBSERVED", "phase-postcondition-proved", True, held),
+    )
+    assert result.state == expected_state
+    if expected_state == "OBSERVED":
+        assert count["reads"] == 6  # one unstable pair, then stable, then post-stage
+        assert files.writes == ["ready-prepare"]
+        assert (tmp_path / "ready.pending").read_bytes() == b"disposable-ready-native-file"
+    else:
+        assert count["reads"] == 6  # three bounded read-only pairs, no effect
+        assert files.writes == []
+        assert not (tmp_path / "ready.pending").exists()
+    assert authority.calls >= 4
+
+
 def test_read_actual_f35_observed_journal_sha_only_for_exact_live_phase(
     tmp_path, monkeypatch,
 ):

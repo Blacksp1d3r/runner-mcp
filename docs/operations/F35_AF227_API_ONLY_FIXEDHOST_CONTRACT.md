@@ -245,3 +245,30 @@ reservation, phase receipt or installation permit; missing independent owner
 proof refuses the original phase. Genuine original release and candidate
 binding, SQL exclusion/result/ACK, and physical rollback remain separately
 owned. No implicit retry, service change or novel updater.
+
+## 30 November 2026 — typed D1 native actor bridge (source-only)
+
+AF227's separate D1-native owner actor/reader/file-side belongs to its own
+release source (AF227 PR #1068), not to the previously sealed D1 API candidate
+wheel. The original-host operator must independently authenticate the actual
+actor code/release before using it; inactive API-wheel custody alone cannot
+prove the newly introduced actor module is installed or serving.
+
+Runner-MCP `AF227VerifiedCustodyAdapter` recognizes only exact original E8
+`E8NativeCustodyReader`/`E8NativeFiles` or exact new D1
+`D1NativeCustodyReader`/`D1NativeFiles`, not inherited lookalikes. It checks
+all three owner-generated native profile byte hashes, source/tree/wheel/installed
+RECORD family identity, actual AF inode/retained-receipt observation and exact
+Original receipt before mapping them to the existing `AF227NativeDiskObservation`.
+The existing `bind_existing_af227_file_side` selects only the paired native
+E8 or D1 AF227 file side and rejects cross-family or a different actor object.
+The same independently checked role bytes bind Prepared Ready and Normal;
+previous E8 immutable role values remain intact. No second engine, updater,
+state machine, F35 phase authority, SQL issuer or credentials are introduced.
+
+This is a SOURCE contract. Isolated tests of the genuine AF D1 CAS reader and
+file side with Runner's adapter do not establish live API owner UID, a loaded
+candidate's four process identity headers, writer exclusion, actual F35 phase
+reservation, SQL result/ACK or physical M/P/N/C3 recovery. F35 owns its own
+original-host factory and live admission; Runner's original serving 0.1.200
+must not be confused with this source-only candidate version.

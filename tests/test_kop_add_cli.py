@@ -198,6 +198,15 @@ class KOPTest(unittest.TestCase):
         self.assertTrue(generated.read_text(encoding="utf-8").startswith("# DO NOT EDIT"))
         self.assertIn("\x01", binary.read_text(encoding="utf-8"))
 
+    def test_spdx_without_newline_and_block_spdx_are_refused(self) -> None:
+        no_newline = self.new_file("spdx.py", "# SPDX-License-Identifier: MIT")
+        block = self.new_file("spdx.c", "/* SPDX-License-Identifier: MIT */\nint x;\n")
+        self.assertEqual(self.add("spdx.py").returncode, 2)
+        self.assertEqual(self.add("spdx.c").returncode, 2)
+        self.assertEqual(no_newline.read_text(encoding="utf-8"),
+                         "# SPDX-License-Identifier: MIT")
+        self.assertTrue(block.read_text(encoding="utf-8").startswith("/* SPDX"))
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

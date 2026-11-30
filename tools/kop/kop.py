@@ -13,7 +13,7 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from check_kop_header import COMMENTS, SKIP_DIRS, validate
+from check_kop_header import COMMENTS, SKIP_DIRS, first_comment, validate
 
 # This list is deliberately closed. Never accept user-supplied extensions.
 SOURCE_SUFFIXES = frozenset({
@@ -103,7 +103,13 @@ def insertion(source: bytes, suffix: str, header: str) -> bytes:
     ):
         raise Refused("coderingsregel op onzekere positie in eerste twee regels")
     while index < len(lines) and lines[index].lstrip().startswith(SPDX):
+        if not lines[index].endswith(("\n", "\r\n")):
+            raise Refused("SPDX-commentaar zonder regeleinde")
         index += 1
+    if suffix in {".css", ".scss", ".c", ".h", ".cpp", ".hpp"} and (
+        content.lstrip().startswith("/* SPDX")
+    ):
+        raise Refused("SPDX-blokcommentaar vereist handmatige headerplaatsing")
     # A CSS @charset must occupy the beginning of a stylesheet; no safe generic insertion.
     if (suffix in {".css", ".scss"}
             and content.lstrip("\ufeff \t\r\n").lower().startswith("@charset")):
@@ -163,7 +169,7 @@ def add(path: str, purpose: str, version: str, program: str | None) -> str:
     if b"KOP |" in original[:2048]:
         raise Refused("bestand bevat al een KOP; geen dubbele kop plaatsen")
     output = insertion(original, target.suffix.lower(), header)
-    if validate(rel, output) is not None:
+    if first_comment(rel, output) is None or validate(rel, output) is not None:
         raise Refused("gegenereerde KOP is niet geldig volgens bestaande checker")
     # Atomic replacement: keep original bytes intact if a write fails.
     descriptor, temp = tempfile.mkstemp(prefix=".kop-", dir=target.parent)

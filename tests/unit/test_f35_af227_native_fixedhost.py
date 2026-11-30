@@ -545,7 +545,7 @@ def test_start_held_ready_staging_bounded_observation_race(
     ],
 )
 def test_held_ready_holds_report_fixed_stage_without_secret_or_replay(
-    tmp_path, monkeypatch, failure, reason, expected_writes,
+    tmp_path, monkeypatch, caplog, failure, reason, expected_writes,
 ):
     """F35 receives only a fixed stage; no exception text or second effect."""
     binding = replace(owner_binding(), promotion=None)
@@ -611,6 +611,11 @@ def test_held_ready_holds_report_fixed_stage_without_secret_or_replay(
         lambda _guard: Outcome("OBSERVED", "phase-postcondition-proved", True, held),
     )
     assert result == Outcome("HOLD", reason, True)
+    assert [r.message for r in caplog.records if "AF227_NATIVE_HOLD_STAGE" in r.message] == [
+        f"AF227_NATIVE_HOLD_STAGE={reason}",
+    ]
+    assert "PRIVATE_" not in caplog.text
+    assert "SECRET_" not in caplog.text
     assert files.writes == expected_writes
     assert "PRIVATE_" not in repr(result)
     assert "SECRET_" not in repr(result)

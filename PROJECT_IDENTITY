@@ -1,0 +1,7 @@
+# PROJECT_IDENTITY v1 — alleen identificatie, nooit autorisatie of runtimebewijs
+# KOP-velden voor bronbestanden staan in AGENTS.md; dit is een machineleesbare rootmarkering.
+schema=blacksp1d3r.project-identity/v1
+owner=Blacksp1d3r
+project=Runner-MCP
+repository=Blacksp1d3r/runner-mcp
+purpose=Begrensde uitvoeringsinterface voor serverbeheertaken

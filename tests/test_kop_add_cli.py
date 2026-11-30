@@ -32,7 +32,7 @@ class KOPTest(unittest.TestCase):
 
     def run_kop(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([sys.executable, str(TOOL), *args], cwd=self.root,
-                              text=True, capture_output=True)
+                              text=True, capture_output=True, check=False)
 
     def new_file(self, name: str, content: str) -> Path:
         target = self.root / name

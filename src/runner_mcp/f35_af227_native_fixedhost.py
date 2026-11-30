@@ -390,6 +390,8 @@ _RUNNING_NATIVE: ContextVar[_GuardedEffect | None] = ContextVar(
 class _NativePreparationStage(StrEnum):
     """Fixed, non-sensitive failure stage; never derived from an exception."""
 
+    START_EXECUTOR_HOLD = "af227-held-start-executor-hold"
+    START_EXECUTOR_EXCEPTION = "af227-held-start-executor-exception"
     READY_PRECONDITION = "af227-ready-precondition-unproved"
     HELD_READBACK = "af227-held-poststart-observation-unproved"
     JIT_GUARD = "af227-ready-jit-guard-unproved"
@@ -426,7 +428,24 @@ class GuardedAF227PhaseAuthority:
             scope = _GuardedEffect(request=request, guard=guard, host=self._host)
             token = _RUNNING_NATIVE.set(scope)
             try:
-                result = action(guard)
+                try:
+                    result = action(guard)
+                except Exception:  # noqa: BLE001 - F35 retains its existing HOLD
+                    if request.phase is Phase.START_CANDIDATE:
+                        _LOG.warning(
+                            "AF227_NATIVE_HOLD_STAGE=%s",
+                            _NativePreparationStage.START_EXECUTOR_EXCEPTION.value,
+                        )
+                    raise
+                if (
+                    type(result) is Outcome
+                    and request.phase is Phase.START_CANDIDATE
+                    and result.state == "HOLD" and result.attempted is True
+                ):
+                    _LOG.warning(
+                        "AF227_NATIVE_HOLD_STAGE=%s",
+                        _NativePreparationStage.START_EXECUTOR_HOLD.value,
+                    )
                 # Stage the *next* immutable profile under the existing
                 # admitted prior phase, after its actual process postcondition
                 # and before F35 seals that phase. Both receipts are inode-

@@ -1,4 +1,4 @@
-# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | Programma: project-root-identity | Aangemaakt in versie: 0.1.227 | Datum: 2026-11-30 | Doel: Alleen-lezen projectidentiteit van een directory bepalen
+# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | Programma: project-root-identity | Aangemaakt in versie: 0.1.228 | Datum: 2026-11-30 | Doel: Alleen-lezen projectidentiteit van een directory bepalen
 """Read-only project identification; a root marker does not grant host authority."""
 from __future__ import annotations
 

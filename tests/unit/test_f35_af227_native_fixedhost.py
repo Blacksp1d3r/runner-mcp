@@ -533,6 +533,95 @@ def test_start_held_ready_staging_bounded_observation_race(
     assert authority.calls >= 4
 
 
+@pytest.mark.parametrize(
+    ("failure", "reason", "expected_writes"),
+    [
+        ("guard-prewrite", "af227-ready-jit-guard-unproved", []),
+        ("held-readback", "af227-held-poststart-observation-unproved", []),
+        ("ready-file-effect", "af227-ready-file-effect-unproved", []),
+        ("ready-receipt", "af227-ready-receipt-unproved", []),
+        ("guard-postwrite", "af227-ready-jit-guard-unproved", ["ready-prepare"]),
+        ("ready-postwrite", "af227-ready-postwrite-readback-unproved", ["ready-prepare"]),
+    ],
+)
+def test_held_ready_holds_report_fixed_stage_without_secret_or_replay(
+    tmp_path, monkeypatch, failure, reason, expected_writes,
+):
+    """F35 receives only a fixed stage; no exception text or second effect."""
+    binding = replace(owner_binding(), promotion=None)
+    deny_after = (
+        1 if failure == "guard-prewrite"
+        else 4 if failure == "guard-postwrite"
+        else None
+    )
+    authority = EffectAuthority(deny_after=deny_after)
+    instance, files, authority = host(
+        tmp_path, binding=binding, authority=authority,
+    )
+    instance._held_sha = sha(b"held-native-receipt")
+    held = Observation(
+        target=binding.target, manager=binding.manager,
+        boot=binding.original_generation.boot,
+        selector_digest=binding.candidate.selector_digest,
+        generation=Generation(binding.original_generation.boot, 24045, 3321),
+        artifact_digest=binding.candidate.artifact_digest,
+        listener="owned", cgroup_empty=False, pending_jobs=0,
+        unit_loaded=True, state="active", readiness="held",
+        custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+    )
+
+    count = {"reads": 0}
+    def observe():
+        count["reads"] += 1
+        if failure == "held-readback":
+            raise RuntimeError("PRIVATE_HOST_PATH=do-not-disclose")
+        if failure == "ready-postwrite" and count["reads"] > 2:
+            raise OSError("PRIVATE_RELEASE_PATH=do-not-disclose")
+        return held
+    monkeypatch.setattr(instance, "observe", observe)
+
+    def disk():
+        return AF227NativeDiskObservation(
+            operation=binding.operation, profile="held",
+            selector_digest=binding.candidate.selector_digest,
+            custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+            held_receipt_sha256=sha(b"held-native-receipt"),
+            ready_receipt_sha256=(
+                sha(b"real-ready-from-held")
+                if (tmp_path / "ready.pending").exists() else None
+            ),
+        )
+    monkeypatch.setattr(instance, "_disk", disk)
+
+    if failure == "ready-file-effect":
+        def fail_file(*_args):
+            raise OSError("SECRET_ACTOR_SOURCE=do-not-disclose")
+        monkeypatch.setattr(files, "prepare_ready_from_held", fail_file)
+    elif failure == "ready-receipt":
+        monkeypatch.setattr(
+            files, "prepare_ready_from_held",
+            lambda *_args: SimpleNamespace(
+                disk="HELD_ACTIVE_READY_PENDING",
+                receipt_sha256="NOT_A_RECEIPT_SECRET",
+            ),
+        )
+
+    result = instance.executor_authority().execute_once(
+        request(binding, Phase.START_CANDIDATE),
+        lambda _guard: Outcome("OBSERVED", "phase-postcondition-proved", True, held),
+    )
+    assert result == Outcome("HOLD", reason, True)
+    assert files.writes == expected_writes
+    assert "PRIVATE_" not in repr(result)
+    assert "SECRET_" not in repr(result)
+    assert not (tmp_path / "ready.active").exists()
+    assert len(files.writes) <= 1
+    if expected_writes:
+        assert (tmp_path / "ready.pending").is_file()
+    else:
+        assert not (tmp_path / "ready.pending").exists()
+
+
 def test_read_actual_f35_observed_journal_sha_only_for_exact_live_phase(
     tmp_path, monkeypatch,
 ):

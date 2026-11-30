@@ -1,3 +1,15 @@
+## 0.1.229 — #341 typed AF227 Held-to-Ready HOLD stages (SOURCE ONLY)
+
+- Preserve the existing one-shot F35 operation, three read-only Held samples,
+  and single native Ready CAS; no additional process or SQL attempts.
+- Publish only a fixed non-sensitive stage in existing F35 HOLD outcomes:
+  Held post-start observation, JIT guard, Ready file effect/receipt and
+  postwrite readback. Do not copy exception messages, private paths or
+  process identifiers into durable results.
+- Source-only stage regressions cover pre/postwrite denial and native
+  failures without replay. Physical D1 retry remains prohibited until the
+  actual original-host failure is classified by the F35 owner.
+
 ## 0.1.228 — F35 #341 bounded Held start readback (SOURCE ONLY)
 
 - After one genuinely observed Held process start, retry only read-only

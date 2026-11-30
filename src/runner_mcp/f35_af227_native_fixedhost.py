@@ -392,6 +392,9 @@ class _NativePreparationStage(StrEnum):
 
     START_EXECUTOR_HOLD = "af227-held-start-executor-hold"
     START_EXECUTOR_EXCEPTION = "af227-held-start-executor-exception"
+    START_MANAGER_READBACK = "af227-held-manager-observation-unproved"
+    START_DISK_READBACK = "af227-held-custody-observation-unproved"
+    START_LOADED_READBACK = "af227-held-loaded-owner-observation-unproved"
     READY_PRECONDITION = "af227-ready-precondition-unproved"
     HELD_READBACK = "af227-held-poststart-observation-unproved"
     JIT_GUARD = "af227-ready-jit-guard-unproved"
@@ -682,9 +685,31 @@ class AF227OwnerFixedHost(FixedHost):
             self._normal_sha = disk.normal_receipt_sha256
         return disk
 
+    @staticmethod
+    def _log_start_observation_failure(stage: _NativePreparationStage) -> None:
+        """Observe which native boundary failed, never its private error data."""
+        active = _RUNNING_NATIVE.get()
+        if (
+            active is not None and active.open is True
+            and active.request.phase is Phase.START_CANDIDATE
+        ):
+            _LOG.warning("AF227_NATIVE_OBSERVATION_STAGE=%s", stage.value)
+
     def observe(self) -> Observation:
-        manager = self._manager.observe()
-        disk = self._disk()
+        try:
+            manager = self._manager.observe()
+        except Exception:  # noqa: BLE001 - keep exact existing fail-closed exception
+            self._log_start_observation_failure(
+                _NativePreparationStage.START_MANAGER_READBACK,
+            )
+            raise
+        try:
+            disk = self._disk()
+        except Exception:  # noqa: BLE001 - keep exact existing fail-closed exception
+            self._log_start_observation_failure(
+                _NativePreparationStage.START_DISK_READBACK,
+            )
+            raise
         if manager.state == "active":
             if type(manager.generation) is not Generation:
                 raise NativeManagerUnproved("active process generation missing")
@@ -733,13 +758,22 @@ class AF227OwnerFixedHost(FixedHost):
             else:
                 # New candidates ALWAYS require actual imported code/origin
                 # measurement; missing headers never fall back to disk identity.
-                actual = self._loaded.inspect_loaded(manager.generation)
+                try:
+                    actual = self._loaded.inspect_loaded(manager.generation)
+                except Exception:  # noqa: BLE001 - preserve owner witness failure
+                    self._log_start_observation_failure(
+                        _NativePreparationStage.START_LOADED_READBACK,
+                    )
+                    raise
                 if (
                     type(actual) is not AF227LoadedOwnerObservation
                     or actual.generation != manager.generation
                     or not _sha(actual.artifact_digest)
                     or actual.readiness not in ("held", "ready")
                 ):
+                    self._log_start_observation_failure(
+                        _NativePreparationStage.START_LOADED_READBACK,
+                    )
                     raise NativeManagerUnproved("actual loaded e8 code not verified")
                 artifact = actual.artifact_digest
                 readiness = actual.readiness

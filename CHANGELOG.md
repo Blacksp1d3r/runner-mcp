@@ -1,3 +1,20 @@
+## 0.1.229 — #341 typed AF227 Held-to-Ready HOLD stages (SOURCE ONLY)
+
+- Preserve the existing one-shot F35 operation, three read-only Held samples,
+  and single native Ready CAS; no additional process or SQL attempts.
+- Expose only fixed non-sensitive Held/Ready failure stages via the
+  existing process-warning logger; for poststart preparation also return
+  bounded typed HOLD reasons. Distinguish executor pre-Ready HOLD/exception,
+  Held poststart observation, JIT, Ready file effect/receipt and postwrite
+  readback. An additional scoped Held observation log distinguishes
+  original manager, native disk custody, and loaded-owner witness refusal,
+  including when the existing executor collapses adapter errors into HOLD.
+  No private exception text, paths or identities are logged.
+  F35's own durable journal still normalizes to generic HOLD.
+- Source-only stage regressions cover pre/postwrite denial and native
+  failures without replay. Physical D1 retry remains prohibited until the
+  actual original-host failure is classified by the F35 owner.
+
 ## 0.1.228 — F35 #341 bounded Held start readback (SOURCE ONLY)
 
 - After one genuinely observed Held process start, retry only read-only

@@ -10,6 +10,7 @@ The module is inert unless explicitly assembled by the original private owner.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -39,6 +40,7 @@ from .f35_original_api_native_manager import (
 )
 
 _HEX = frozenset("0123456789abcdef")
+_LOG = logging.getLogger(__name__)
 
 
 def _sha(value: object) -> bool:
@@ -442,8 +444,11 @@ class GuardedAF227PhaseAuthority:
                         elif request.phase is Phase.START_READY_CANDIDATE:
                             self._host._stage_normal_after_ready(result.after)
                     except _NativePreparationFailure as exc:
-                        # Only internally enumerated stages reach the durable
-                        # F35 outcome, never the underlying exception/message.
+                        # F35's current owner authority retains a generic HOLD
+                        # journal result. Publish only this fixed stage to the
+                        # already existing process log for independent diagnosis;
+                        # never log the underlying exception, paths or values.
+                        _LOG.warning("AF227_NATIVE_HOLD_STAGE=%s", exc.stage.value)
                         return Outcome("HOLD", exc.stage.value, True)
                     except Exception:  # noqa: BLE001 - possibly durable native effect
                         return Outcome(

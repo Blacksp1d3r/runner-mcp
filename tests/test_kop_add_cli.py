@@ -181,6 +181,23 @@ class KOPTest(unittest.TestCase):
         self.assertTrue(ts.read_text(encoding="utf-8").startswith("// @ts-check"))
         self.assertTrue(sh.read_text(encoding="utf-8").startswith("# shellcheck"))
 
+    def test_immutable_mode_and_vendor_case_are_refused(self) -> None:
+        target = self.new_file("readonly.py", "print(1)\n")
+        target.chmod(0o444)
+        self.assertEqual(self.add("readonly.py").returncode, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "print(1)\n")
+        vendor = self.new_file("Vendor/skip.py", "pass\n")
+        self.assertEqual(self.add("Vendor/skip.py").returncode, 2)
+        self.assertEqual(vendor.read_text(encoding="utf-8"), "pass\n")
+
+    def test_generated_marker_and_binary_control_refused(self) -> None:
+        generated = self.new_file("autocode.py", "# DO NOT EDIT; generated\npass\n")
+        binary = self.new_file("control.py", "print(\"\x01\")\n")
+        self.assertEqual(self.add("autocode.py").returncode, 2)
+        self.assertEqual(self.add("control.py").returncode, 2)
+        self.assertTrue(generated.read_text(encoding="utf-8").startswith("# DO NOT EDIT"))
+        self.assertIn("\x01", binary.read_text(encoding="utf-8"))
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

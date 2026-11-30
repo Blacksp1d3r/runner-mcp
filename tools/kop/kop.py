@@ -45,7 +45,7 @@ def new_index_paths(root: Path) -> set[str]:
 
 def allowed(name: str) -> bool:
     parts = Path(name).parts
-    return (len(parts) > 0 and not any(part in SKIP_DIRS for part in parts[:-1])
+    return (len(parts) > 0 and not any(part.casefold() in SKIP_DIRS for part in parts[:-1])
             and Path(name).suffix.lower() in SOURCE_SUFFIXES)
 
 
@@ -77,6 +77,8 @@ def insertion(source: bytes, suffix: str, header: str) -> bytes:
     except UnicodeError as exc:
         raise Refused("alleen UTF-8-broncode wordt aangepast") from exc
     bom = b"\xef\xbb\xbf" if source.startswith(b"\xef\xbb\xbf") else b""
+    if any(ord(char) < 32 and char not in "\t\r\n\f" for char in content):
+        raise Refused("bron bevat niet-tekstuele controletekens")
     if "\r" in content.replace("\r\n", ""):
         raise Refused("gemengde of ongewone regeleinden")
     new_line = "\r\n" if "\r\n" in content else "\n"
@@ -143,6 +145,8 @@ def add(path: str, purpose: str, version: str, program: str | None) -> str:
     meta = target.stat()
     if not stat.S_ISREG(meta.st_mode):
         raise Refused("geen regulier bronbestand")
+    if not (meta.st_mode & 0o222) or not os.access(target, os.W_OK):
+        raise Refused("bronbestand is niet schrijfbaar")
     original = target.read_bytes()
     if original != git(root, "show", ":" + rel):
         raise Refused("werkbestand wijkt af van index; eerst bewust opnieuw stagen")
@@ -154,6 +158,8 @@ def add(path: str, purpose: str, version: str, program: str | None) -> str:
     header = (f"KOP | Eigenaar: {owner} | Project: {project} | Programma: {program} | "
               f"Aangemaakt in versie: {version} | Datum: {date.today().isoformat()} | "
               f"Doel: {purpose}")
+    if re.search(rb"(?i)(do not edit|@generated|auto-generated)", original[:1024]):
+        raise Refused("gegenereerde broncode mag niet worden aangepast")
     if b"KOP |" in original[:2048]:
         raise Refused("bestand bevat al een KOP; geen dubbele kop plaatsen")
     output = insertion(original, target.suffix.lower(), header)

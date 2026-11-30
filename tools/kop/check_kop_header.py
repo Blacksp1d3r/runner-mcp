@@ -27,7 +27,7 @@ ENCODING_RE = re.compile(r"^#.*coding[:=]\s*[-\w.]+")
 def relevant(path: str) -> bool:
     parts = Path(path).parts
     return bool(
-        parts and not any(part in SKIP_DIRS for part in parts[:-1])
+        parts and not any(part.casefold() in SKIP_DIRS for part in parts[:-1])
         and parts[-1] != "CHANGELOG.md"
         and Path(path).suffix.lower() in COMMENTS
     )

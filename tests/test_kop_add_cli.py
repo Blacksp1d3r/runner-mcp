@@ -167,6 +167,20 @@ class KOPTest(unittest.TestCase):
         self.assertEqual(self.run_kop("check").returncode, 1)
         self.assertEqual(target.read_bytes(), before)
 
+    def test_nonstandard_python_coding_location_refused(self) -> None:
+        source = "# Copyright 2026\n# coding: utf-8\nprint(1)\n"
+        target = self.new_file("meta.py", source)
+        self.assertEqual(self.add("meta.py").returncode, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), source)
+
+    def test_ts_check_header_and_shellcheck_directive_refused(self) -> None:
+        ts = self.new_file("strict.ts", "// @ts-check\nconst x = 1;\n")
+        sh = self.new_file("lint.sh", "# shellcheck shell=bash\necho ok\n")
+        self.assertEqual(self.add("strict.ts").returncode, 2)
+        self.assertEqual(self.add("lint.sh").returncode, 2)
+        self.assertTrue(ts.read_text(encoding="utf-8").startswith("// @ts-check"))
+        self.assertTrue(sh.read_text(encoding="utf-8").startswith("# shellcheck"))
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

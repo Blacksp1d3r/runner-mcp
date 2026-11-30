@@ -534,6 +534,40 @@ def test_start_held_ready_staging_bounded_observation_race(
 
 
 @pytest.mark.parametrize(
+    ("raises", "expected_log"),
+    [
+        (False, "af227-held-start-executor-hold"),
+        (True, "af227-held-start-executor-exception"),
+    ],
+)
+def test_start_held_pre_ready_executor_failure_has_safe_stage_only(
+    tmp_path, caplog, raises, expected_log,
+):
+    """Native callback never stages Ready unless the executor observed Held."""
+    instance, files, _authority = host(
+        tmp_path, binding=replace(owner_binding(), promotion=None),
+    )
+    req = request(instance._binding, Phase.START_CANDIDATE)
+
+    def action(_guard):
+        if raises:
+            raise OSError("PRIVATE_EXECUTOR_PATH=do-not-disclose")
+        return Outcome("HOLD", "original-start-postcondition-unproved", True)
+
+    if raises:
+        with pytest.raises(OSError, match="PRIVATE_EXECUTOR_PATH"):
+            instance.executor_authority().execute_once(req, action)
+    else:
+        result = instance.executor_authority().execute_once(req, action)
+        assert result == Outcome("HOLD", "original-start-postcondition-unproved", True)
+    assert [r.message for r in caplog.records if "AF227_NATIVE_HOLD_STAGE" in r.message] == [
+        f"AF227_NATIVE_HOLD_STAGE={expected_log}",
+    ]
+    assert "PRIVATE_EXECUTOR_PATH" not in caplog.text
+    assert files.writes == []
+
+
+@pytest.mark.parametrize(
     ("failure", "reason", "expected_writes"),
     [
         ("guard-prewrite", "af227-ready-jit-guard-unproved", []),

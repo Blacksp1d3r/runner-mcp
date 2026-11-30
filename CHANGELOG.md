@@ -6,7 +6,10 @@
   existing process-warning logger; for poststart preparation also return
   bounded typed HOLD reasons. Distinguish executor pre-Ready HOLD/exception,
   Held poststart observation, JIT, Ready file effect/receipt and postwrite
-  readback. No private exception text, paths or identities are logged.
+  readback. An additional scoped Held observation log distinguishes
+  original manager, native disk custody, and loaded-owner witness refusal,
+  including when the existing executor collapses adapter errors into HOLD.
+  No private exception text, paths or identities are logged.
   F35's own durable journal still normalizes to generic HOLD.
 - Source-only stage regressions cover pre/postwrite denial and native
   failures without replay. Physical D1 retry remains prohibited until the

@@ -10,9 +10,9 @@ from pathlib import Path
 
 COMMENTS = {
     ".py": "# ", ".sh": "# ", ".bash": "# ", ".ps1": "# ",
-    ".yml": "# ", ".yaml": "# ", ".toml": "# ",
     ".js": "// ", ".jsx": "// ", ".ts": "// ", ".tsx": "// ",
-    ".md": "<!-- ", ".css": "/* ", ".scss": "/* ",
+    ".css": "/* ", ".scss": "/* ",
+    ".c": "/* ", ".h": "/* ", ".cpp": "// ", ".hpp": "// ",
 }
 SKIP_DIRS = frozenset({
     "node_modules", "vendor", "vendored", "third_party", ".git", "dist",
@@ -45,11 +45,6 @@ def first_comment(path: str, source: bytes) -> str | None:
     index = 1 if lines[0].startswith("#!") else 0
     if path.endswith(".py") and index < len(lines) and ENCODING_RE.match(lines[index]):
         index += 1
-    if path.endswith(".md") and index < len(lines) and lines[index].strip() == "---":
-        try:
-            index = next(i + 1 for i in range(index + 1, len(lines)) if lines[i].strip() == "---")
-        except StopIteration:
-            return None
     while index < len(lines) and (
         not lines[index].strip()
         or lines[index].lstrip().startswith(("# SPDX-", "// SPDX-"))

@@ -661,6 +661,52 @@ def test_held_ready_holds_report_fixed_stage_without_secret_or_replay(
         assert not (tmp_path / "ready.pending").exists()
 
 
+@pytest.mark.parametrize(
+    ("failure", "stage"),
+    [
+        ("manager", "af227-held-manager-observation-unproved"),
+        ("custody", "af227-held-custody-observation-unproved"),
+        ("loaded", "af227-held-loaded-owner-observation-unproved"),
+    ],
+)
+def test_original_held_observation_source_logged_only_with_bound_f35_phase(
+    tmp_path, caplog, failure, stage,
+):
+    """The executor masks adapter errors; retain only a bounded stage code."""
+    binding = replace(owner_binding(), promotion=None)
+    instance, files, _authority = host(tmp_path, binding=binding)
+    generation = Generation(binding.original_generation.boot, 24070, 3710)
+
+    def rejected(*_args):
+        raise OSError("PRIVATE_OBSERVATION_PATH=never-log-this")
+    if failure == "manager":
+        instance._manager.observe = rejected
+    else:
+        instance._manager.observe = lambda: _active_owner_sample(generation)
+        if failure == "custody":
+            instance._custody.inspect_state = rejected
+        else:
+            instance._custody.sample = AF227NativeDiskObservation(
+                operation=binding.operation,
+                profile="held",
+                selector_digest=binding.candidate.selector_digest,
+                custody=CustodyProof(CustodyState.CANDIDATE, binding.receipt_digest),
+                held_receipt_sha256=sha(b"held-native-receipt"),
+            )
+            instance._loaded.inspect_loaded = rejected
+
+    req = request(binding, Phase.START_CANDIDATE)
+    with pytest.raises(OSError, match="PRIVATE_OBSERVATION_PATH"):
+        instance.executor_authority().execute_once(
+            req, lambda _guard: instance.observe(),
+        )
+    assert [r.message for r in caplog.records if "AF227_NATIVE_OBSERVATION_STAGE" in r.message] == [
+        f"AF227_NATIVE_OBSERVATION_STAGE={stage}",
+    ]
+    assert "PRIVATE_OBSERVATION_PATH" not in caplog.text
+    assert files.writes == []
+
+
 def test_read_actual_f35_observed_journal_sha_only_for_exact_live_phase(
     tmp_path, monkeypatch,
 ):

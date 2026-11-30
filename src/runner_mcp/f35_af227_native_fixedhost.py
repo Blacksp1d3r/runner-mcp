@@ -13,6 +13,7 @@ import hashlib
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Protocol
 
 from .bounded_maintenance_executor import (
@@ -384,6 +385,27 @@ _RUNNING_NATIVE: ContextVar[_GuardedEffect | None] = ContextVar(
 )
 
 
+class _NativePreparationStage(StrEnum):
+    """Fixed, non-sensitive failure stage; never derived from an exception."""
+
+    READY_PRECONDITION = "af227-ready-precondition-unproved"
+    HELD_READBACK = "af227-held-poststart-observation-unproved"
+    JIT_GUARD = "af227-ready-jit-guard-unproved"
+    READY_FILE_EFFECT = "af227-ready-file-effect-unproved"
+    READY_RECEIPT = "af227-ready-receipt-unproved"
+    READY_READBACK = "af227-ready-postwrite-readback-unproved"
+
+
+class _NativePreparationFailure(NativeManagerUnproved):
+    """Typed HOLD evidence without propagating host paths or exception text."""
+
+    def __init__(self, stage: _NativePreparationStage):
+        if type(stage) is not _NativePreparationStage:
+            raise ValueError("unrecognized native preparation stage")
+        self.stage = stage
+        super().__init__("native preparation stage unproved")
+
+
 class GuardedAF227PhaseAuthority:
     """Only propagate F35's authentic JIT guard to the individual native effects.
 
@@ -419,6 +441,10 @@ class GuardedAF227PhaseAuthority:
                             self._host._stage_ready_after_held(result.after)
                         elif request.phase is Phase.START_READY_CANDIDATE:
                             self._host._stage_normal_after_ready(result.after)
+                    except _NativePreparationFailure as exc:
+                        # Only internally enumerated stages reach the durable
+                        # F35 outcome, never the underlying exception/message.
+                        return Outcome("HOLD", exc.stage.value, True)
                     except Exception:  # noqa: BLE001 - possibly durable native effect
                         return Outcome(
                             "HOLD", "next-native-profile-preparation-unproved", True,
@@ -783,46 +809,71 @@ class AF227OwnerFixedHost(FixedHost):
         self._phase(Phase.START_CANDIDATE)
         self._side.select_candidate()
 
+    def _ready_preparation_guard(self) -> None:
+        """Same F35 JIT check, classified without exposing owner internals."""
+        try:
+            self._phase(Phase.START_CANDIDATE)
+        except Exception:  # noqa: BLE001 - owner guard may contain secrets
+            raise _NativePreparationFailure(_NativePreparationStage.JIT_GUARD) from None
+
     def _stage_ready_after_held(self, expected_held: Observation) -> None:
         """Stage true Ready inode under original Held-start F35 reservation.
 
         No future Ready receipt can be prebound before this actual file write.
         The Held process, listener and manager MUST remain stable with the
-        pending Ready sidecar; changes retain durable HOLD.
+        pending Ready sidecar; changes retain durable HOLD. Failure stages
+        are fixed, non-sensitive codes; no underlying exception is published.
         """
-        self._phase(Phase.START_CANDIDATE)
+        self._ready_preparation_guard()
         if (
             self._binding.promotion is not None
             or not _sha(self._held_sha) or self._ready_sha is not None
         ):
-            raise NativeManagerUnproved("Held not ready for first Ready receipt")
-        # The just-started Held process may still be settling its read-only
-        # manager/HTTP evidence. Do not classify a short observation race as
-        # a failed process effect. Retry ONLY observations, under the SAME
-        # authenticated F35 phase guard; never repeat a start or native write.
-        # Admission still requires two consecutive exact Held samples.
+            raise _NativePreparationFailure(
+                _NativePreparationStage.READY_PRECONDITION,
+            )
+        # Recheck ONLY observations up to three times within the existing
+        # F35 guard; never retry the start or a native file write.
         for _ in range(3):
-            self._phase(Phase.START_CANDIDATE)
+            self._ready_preparation_guard()
             try:
                 first, second = self.observe(), self.observe()
-            except Exception:  # noqa: BLE001 - bounded read-only verification only
+            except Exception:  # noqa: BLE001 - bounded read-only verification
                 first = second = None
             if first == expected_held and second == first:
                 break
         else:
-            raise NativeManagerUnproved("Held process/manager not independently stable")
-        self._phase(Phase.START_CANDIDATE)
-        staged = self._files.prepare_ready_from_held(
-            self._binding.operation, self._held_sha,
-        )
-        self._ready_sha = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
-        self._phase(Phase.START_CANDIDATE)
-        after, readback = self.observe(), self.observe()
-        if (
-            after != expected_held or readback != after
-            or self._disk().ready_receipt_sha256 != self._ready_sha
-        ):
-            raise NativeManagerUnproved("pending Ready altered live Held or receipt")
+            raise _NativePreparationFailure(
+                _NativePreparationStage.HELD_READBACK,
+            )
+        self._ready_preparation_guard()
+        try:
+            staged = self._files.prepare_ready_from_held(
+                self._binding.operation, self._held_sha,
+            )
+        except Exception:  # noqa: BLE001 - may already have native effects
+            raise _NativePreparationFailure(
+                _NativePreparationStage.READY_FILE_EFFECT,
+            ) from None
+        try:
+            self._ready_sha = _receipt(staged, "HELD_ACTIVE_READY_PENDING")
+        except Exception:  # noqa: BLE001 - native receipt may be partial
+            raise _NativePreparationFailure(
+                _NativePreparationStage.READY_RECEIPT,
+            ) from None
+        self._ready_preparation_guard()
+        try:
+            after, readback = self.observe(), self.observe()
+            verified = (
+                after == expected_held and readback == after
+                and self._disk().ready_receipt_sha256 == self._ready_sha
+            )
+        except Exception:  # noqa: BLE001 - only postwrite readback
+            verified = False
+        if not verified:
+            raise _NativePreparationFailure(
+                _NativePreparationStage.READY_READBACK,
+            )
 
     def bind_prepared_promotion(
         self, promotion: Promotion, *, previous: Outcome,

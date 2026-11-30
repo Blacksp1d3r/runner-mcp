@@ -1,3 +1,18 @@
+## 0.1.227 — #341 bind AF227 D1 native actor to existing FixedHost (SOURCE ONLY)
+
+- Accept only the AF227-owned exact `D1NativeFiles`, `D1NativeCustodyReader`
+  and `D1NativeFixedHostFileSide`, sharing the existing receipt/CAS/restore
+  engine. Revalidate all three native profile byte hashes against the pinned
+  D1 source and the actual file actor on each read. Reject cross-family
+  actor/reader pairs and absent native provenance; never reuse E8 SHA values
+  for a D1 Held, Ready or Normal observation or phase binding.
+- Keep the old E8 strict type, three original SHA constants, legacy Git-source
+  Original witness, four-header candidate loaded-wheel proof and F35 JIT/SQL
+  authority unchanged. No new updater, service, dependency or actor engine.
+- Real original UID1001 D1 actor installation/phase/cutover and SQL terminal
+  result/ACK remain separately gated; the existing sealed inactive D1 API
+  wheel predates AF227's new owner-native actor module.
+
 ## 0.1.226 — #341 historical Git-installed Original proof (SOURCE ONLY)
 
 - Keep the previous immutable wheel/RECORD Original reader intact, and add an

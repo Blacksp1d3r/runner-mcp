@@ -1,5 +1,5 @@
 # KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | Programma: F35
-"""The concrete owner-local AF227 e8 FILE + native systemd FixedHost composition.
+"""The owner-local AF227 E8/D1 FILE + native systemd FixedHost composition.
 
 No second updater or phase authority: the existing BoundedMaintenanceExecutor
 uses this FixedHost; the existing F35 authority owns the durable reservation.
@@ -68,6 +68,67 @@ class AF227NativeCustodyReader(Protocol):
         ...
 
 
+def _af227_native_profile_hashes(reader: object) -> tuple[str, str, str]:
+    """Exact AF227 owner native family, with independently sealed role bytes.
+
+    The AF actor (not the caller's release plan) owns the immutable source
+    digest, profile bytes, inode/receipt verifier and recovery family. D1 is
+    never identified by subclassing the historical E8 reader or wheel.
+    """
+    try:
+        from aifordable_api.af227_e8_native_custody import E8NativeCustodyReader
+        from aifordable_api.af227_e8_native_files import (
+            HELD_HASH,
+            NORMAL_HASH,
+            READY_HASH,
+            E8NativeFiles,
+        )
+    except ImportError as exc:
+        raise NativeManagerUnproved("AF227 original native family unavailable") from exc
+    actor = getattr(reader, "_actor", None)
+    if type(reader) is E8NativeCustodyReader and type(actor) is E8NativeFiles:
+        expected = (HELD_HASH, READY_HASH, NORMAL_HASH)
+    else:
+        try:
+            from aifordable_api.af227_d1_native import (
+                D1_HELD_SHA256,
+                D1_INSTALLED_RECORD,
+                D1_NORMAL_SHA256,
+                D1_READY_SHA256,
+                D1_SOURCE,
+                D1_TREE,
+                D1_WHEEL,
+                D1NativeCustodyReader,
+                D1NativeFiles,
+            )
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 D1 native family unavailable") from exc
+        if (
+            type(reader) is not D1NativeCustodyReader
+            or type(actor) is not D1NativeFiles
+            or actor.source_revision != D1_SOURCE
+            or actor.tree_sha256 != D1_TREE
+            or actor.wheel_sha256 != D1_WHEEL
+            or actor.installed_record_sha256 != D1_INSTALLED_RECORD
+        ):
+            raise NativeManagerUnproved("AF227 native actor/reader family mismatch")
+        expected = (D1_HELD_SHA256, D1_READY_SHA256, D1_NORMAL_SHA256)
+    profiles = getattr(actor, "profiles", None)
+    if (
+        type(profiles) is not dict
+        or set(profiles) != {"held", "ready", "normal"}
+        or any(
+            type(raw) is not bytes or hashlib.sha256(raw).hexdigest() != digest
+            for raw, digest in zip(
+                (profiles["held"], profiles["ready"], profiles["normal"]),
+                expected, strict=True,
+            )
+        )
+    ):
+        raise NativeManagerUnproved("AF227 native candidate profile bytes unproved")
+    return expected
+
+
 class AF227VerifiedCustodyAdapter:
     """Bridge the *real* AF227 NativeCustody into the existing FixedHost shape.
 
@@ -84,19 +145,12 @@ class AF227VerifiedCustodyAdapter:
 
     def inspect_state(self, operation: str) -> AF227NativeDiskObservation:
         try:
-            from aifordable_api.af227_e8_native_custody import (
-                E8NativeCustodyReader,
-                NativeCustody,
-            )
-            from aifordable_api.af227_e8_native_files import (
-                HELD_HASH,
-                NORMAL_HASH,
-                READY_HASH,
-            )
+            from aifordable_api.af227_e8_native_custody import NativeCustody
         except ImportError as exc:
             raise NativeManagerUnproved("AF227 native custody reader unavailable") from exc
-        if type(self.native_reader) is not E8NativeCustodyReader:
-            raise NativeManagerUnproved("native reader is not the original AF227 type")
+        held_hash, ready_hash, normal_hash = _af227_native_profile_hashes(
+            self.native_reader,
+        )
         result = self.native_reader.observe(operation, self._original_sha)
         if (
             type(result) is not NativeCustody
@@ -125,7 +179,7 @@ class AF227VerifiedCustodyAdapter:
                 roles = (None, None, None)
             case "held":
                 profile = "held"
-                selector = HELD_HASH
+                selector = held_hash
                 # AF actor verifies Held's receipt separately while the
                 # original owner-retained rollback receipt stays immutable.
                 custody = CustodyProof(CustodyState.CANDIDATE, self._original_sha)
@@ -133,13 +187,13 @@ class AF227VerifiedCustodyAdapter:
                     raise NativeManagerUnproved("AF227 Held role receipt differs from live proof")
             case "ready":
                 profile = "ready"
-                selector = READY_HASH
+                selector = ready_hash
                 custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
                 if roles[1] != result.receipt_digest:
                     raise NativeManagerUnproved("AF227 Ready role receipt differs from live proof")
             case "normal":
                 profile = "normal"
-                selector = NORMAL_HASH
+                selector = normal_hash
                 custody = CustodyProof(CustodyState.CANDIDATE, result.receipt_digest)
                 if roles[2] != result.receipt_digest:
                     raise NativeManagerUnproved("AF227 Normal role receipt differs from live proof")
@@ -229,7 +283,7 @@ class AF227LegacyOriginalReader(Protocol):
 
 
 class AF227NativeFiles(Protocol):
-    """Existing AF227 E8NativeFiles methods; no copied implementation here."""
+    """Existing AF227 E8/D1 native file methods, not a new engine."""
 
     def prepare_held(self, operation: str) -> object: ...
     def publish_held(self, operation: str, receipt_sha256: str) -> object: ...
@@ -247,7 +301,7 @@ class AF227NativeFiles(Protocol):
 
 
 class AF227NativeFileSide(Protocol):
-    """The actual existing AF227 E8NativeFixedHostFileSide file operations."""
+    """Exact AF227 owner-native E8 or D1 FixedHost file operations."""
 
     def select_candidate(self) -> None: ...
     def select_ready_candidate(self) -> None: ...
@@ -293,9 +347,24 @@ def bind_existing_af227_file_side(
         from aifordable_api.af227_e8_native_files import E8NativeFiles
     except ImportError as exc:
         raise NativeManagerUnproved("original AF227 native file side unavailable") from exc
-    if type(files) is not E8NativeFiles or type(reader) is not E8NativeCustodyReader:
-        raise NativeManagerUnproved("AF227 original native actor/reader mismatch")
-    return E8NativeFixedHostFileSide(
+    if type(files) is E8NativeFiles and type(reader) is E8NativeCustodyReader:
+        side_type = E8NativeFixedHostFileSide
+    else:
+        try:
+            from aifordable_api.af227_d1_native import (
+                D1NativeCustodyReader,
+                D1NativeFiles,
+                D1NativeFixedHostFileSide,
+            )
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 D1 native file side unavailable") from exc
+        if type(files) is not D1NativeFiles or type(reader) is not D1NativeCustodyReader:
+            raise NativeManagerUnproved("AF227 native actor/reader family mismatch")
+        side_type = D1NativeFixedHostFileSide
+    if getattr(reader, "_actor", None) is not files:
+        raise NativeManagerUnproved("AF227 native reader differs from file actor")
+    _af227_native_profile_hashes(reader)
+    return side_type(
         files, reader, operation, original_receipt_sha256,
         held_receipt_sha256, ready_receipt_sha256, normal_receipt_sha256,
         current_c3_phase_receipt=current_c3_phase_receipt,
@@ -663,6 +732,35 @@ class AF227OwnerFixedHost(FixedHost):
             policy_digest=native_policy_digest(after),
         )
 
+    def _expected_native_profile_hash(self, role: str) -> str:
+        """Keep E8 pins, or require the exact AF227 D1 actor's sealed bytes.
+
+        Existing isolated file-double tests retain the original E8 fallback;
+        an owner-bound D1 actor MUST carry its matched native custody reader.
+        """
+        if role not in ("ready", "normal"):
+            raise NativeManagerUnproved("native role is not a promotion profile")
+        if type(self._custody) is AF227VerifiedCustodyAdapter:
+            reader = self._custody.native_reader
+            if getattr(reader, "_actor", None) is not self._files:
+                raise NativeManagerUnproved("native profile reader/file actor mismatch")
+            hashes = _af227_native_profile_hashes(reader)
+            return hashes[1 if role == "ready" else 2]
+        try:
+            from aifordable_api import af227_e8_native_files as e8
+            expected = e8.READY_HASH if role == "ready" else e8.NORMAL_HASH
+        except (ImportError, AttributeError) as exc:
+            raise NativeManagerUnproved("AF227 historical native profile unavailable") from exc
+        # Without an authenticated native adapter, only the former E8 source
+        # predicate is permitted. No D1 transition can use this fallback.
+        try:
+            from aifordable_api.af227_d1_native import D1NativeFiles
+        except ImportError:
+            D1NativeFiles = None
+        if D1NativeFiles is not None and type(self._files) is D1NativeFiles:
+            raise NativeManagerUnproved("D1 native profile reader unavailable")
+        return expected
+
     def _build_side(self) -> AF227NativeFileSide:
         if not _sha(self._held_sha):
             raise NativeManagerUnproved("durable AF227 Held receipt unavailable")
@@ -735,11 +833,7 @@ class AF227OwnerFixedHost(FixedHost):
             or promotion.ready.artifact_digest != self._binding.candidate.artifact_digest
         ):
             raise NativeManagerUnproved("real native Ready promotion receipt mismatch")
-        try:
-            from aifordable_api.af227_e8_native_files import READY_HASH
-        except ImportError as exc:
-            raise NativeManagerUnproved("AF227 pinned Ready profile unavailable") from exc
-        if promotion.ready.selector_digest != READY_HASH:
+        if promotion.ready.selector_digest != self._expected_native_profile_hash("ready"):
             raise NativeManagerUnproved("Ready promotion not bound to AF native profile")
         observed, readback = self.observe(), self.observe()
         if (
@@ -813,11 +907,7 @@ class AF227OwnerFixedHost(FixedHost):
             != self._binding.promotion.ready.artifact_digest
         ):
             raise NativeManagerUnproved("native prepared Normal plan receipt mismatch")
-        try:
-            from aifordable_api.af227_e8_native_files import NORMAL_HASH
-        except ImportError as exc:
-            raise NativeManagerUnproved("AF227 pinned Normal profile unavailable") from exc
-        if profile.release.selector_digest != NORMAL_HASH:
+        if profile.release.selector_digest != self._expected_native_profile_hash("normal"):
             raise NativeManagerUnproved("Normal selector differs from AF227 immutable bytes")
         self._normal_profile = profile
         snapshot, readback = self._disk(), self._disk()

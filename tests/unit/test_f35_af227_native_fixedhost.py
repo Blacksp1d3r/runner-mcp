@@ -33,6 +33,7 @@ from runner_mcp.f35_af227_native_fixedhost import (
     AF227NativeDiskObservation,
     AF227OriginalGitSourcePin,
     AF227OwnerFixedHost,
+    AF227VerifiedCustodyAdapter,
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
     bind_existing_af227_file_side,
@@ -868,3 +869,143 @@ def test_git_original_evidence_never_falls_back_for_candidate(tmp_path, profile)
     with pytest.raises(AssertionError, match="loaded process"):
         instance.observe()
     assert legacy.calls == 0
+
+
+# D1 is a distinct AF owner-native family; these tests do not vendor AF227's
+# private engine into public CI. A separate isolated cross-repo test runs the
+# actual D1 FD/inode CAS actor, exact receipts and Original rollback.
+@pytest.fixture
+def native_family_modules(monkeypatch):
+    import sys
+    import types
+    from dataclasses import dataclass
+
+    e8_bytes = (b"e8-held", b"e8-ready", b"e8-normal")
+    d1_bytes = (b"d1-held", b"d1-ready", b"d1-normal")
+    e8_hashes = tuple(sha(raw) for raw in e8_bytes)
+    d1_hashes = tuple(sha(raw) for raw in d1_bytes)
+
+    class E8NativeFiles:
+        def __init__(self):
+            self.profiles = dict(zip(("held", "ready", "normal"), e8_bytes, strict=True))
+
+    class D1NativeFiles(E8NativeFiles):
+        source_revision = "d" * 40
+        tree_sha256 = sha(b"d1-source-tree")
+        wheel_sha256 = sha(b"d1-wheel")
+        installed_record_sha256 = sha(b"d1-installed-record")
+
+        def __init__(self):
+            self.profiles = dict(zip(("held", "ready", "normal"), d1_bytes, strict=True))
+
+    @dataclass(frozen=True)
+    class NativeCustody:
+        phase: str
+        receipt_digest: str
+        original_receipt_digest: str
+        selector_digest: str
+        held_receipt_sha256: str | None = None
+        ready_receipt_sha256: str | None = None
+        normal_receipt_sha256: str | None = None
+
+    class E8NativeCustodyReader:
+        def __init__(self, actor):
+            self._actor = actor
+            self.phase = "original"
+
+        def observe(self, operation, original):
+            assert operation == "original-owner-test-1"
+            receipts = {
+                "held": sha(b"native-held-receipt"),
+                "ready": sha(b"native-ready-receipt"),
+                "normal": sha(b"native-normal-receipt"),
+            }
+            return NativeCustody(
+                self.phase,
+                original if self.phase == "original" else receipts[self.phase],
+                original, sha(b"native-original-selector"),
+                receipts["held"] if self.phase != "original" else None,
+                receipts["ready"] if self.phase in ("ready", "normal") else None,
+                receipts["normal"] if self.phase == "normal" else None,
+            )
+
+    class D1NativeCustodyReader(E8NativeCustodyReader):
+        pass
+
+    class E8NativeFixedHostFileSide:
+        def __init__(self, actor, reader, *_args, **_kwargs):
+            assert type(actor) is E8NativeFiles and type(reader) is E8NativeCustodyReader
+
+    class D1NativeFixedHostFileSide:
+        def __init__(self, actor, reader, *_args, **_kwargs):
+            assert type(actor) is D1NativeFiles and type(reader) is D1NativeCustodyReader
+
+    pkg = types.ModuleType("aifordable_api")
+    pkg.__path__ = []
+    e8_files = types.ModuleType("aifordable_api.af227_e8_native_files")
+    e8_files.E8NativeFiles = E8NativeFiles
+    e8_files.HELD_HASH, e8_files.READY_HASH, e8_files.NORMAL_HASH = e8_hashes
+    e8_custody = types.ModuleType("aifordable_api.af227_e8_native_custody")
+    e8_custody.E8NativeCustodyReader = E8NativeCustodyReader
+    e8_custody.E8NativeFixedHostFileSide = E8NativeFixedHostFileSide
+    e8_custody.NativeCustody = NativeCustody
+    d1 = types.ModuleType("aifordable_api.af227_d1_native")
+    d1.D1NativeFiles, d1.D1NativeCustodyReader = D1NativeFiles, D1NativeCustodyReader
+    d1.D1NativeFixedHostFileSide = D1NativeFixedHostFileSide
+    d1.D1_SOURCE = D1NativeFiles.source_revision
+    d1.D1_TREE = D1NativeFiles.tree_sha256
+    d1.D1_WHEEL = D1NativeFiles.wheel_sha256
+    d1.D1_INSTALLED_RECORD = D1NativeFiles.installed_record_sha256
+    d1.D1_HELD_SHA256, d1.D1_READY_SHA256, d1.D1_NORMAL_SHA256 = d1_hashes
+    for module in (pkg, e8_files, e8_custody, d1):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(pkg, "af227_e8_native_files", e8_files, raising=False)
+    monkeypatch.setattr(pkg, "af227_e8_native_custody", e8_custody, raising=False)
+    monkeypatch.setattr(pkg, "af227_d1_native", d1, raising=False)
+    return E8NativeFiles, E8NativeCustodyReader, D1NativeFiles, D1NativeCustodyReader, d1
+
+
+def test_d1_exact_native_family_roles_and_e8_roles_remain_distinct(native_family_modules):
+    E8Files, E8Reader, D1Files, D1Reader, d1 = native_family_modules
+    original = sha(b"native-original-receipt")
+    d1_actor = D1Files()
+    reader = D1Reader(d1_actor)
+    adapter = AF227VerifiedCustodyAdapter(reader, original_receipt_sha256=original)
+    assert adapter.inspect_state("original-owner-test-1").profile == "original"
+    for role, expected in (
+        ("held", d1.D1_HELD_SHA256),
+        ("ready", d1.D1_READY_SHA256),
+        ("normal", d1.D1_NORMAL_SHA256),
+    ):
+        reader.phase = role
+        observed = adapter.inspect_state("original-owner-test-1")
+        assert observed.profile == role and observed.selector_digest == expected
+        assert observed.custody.state is CustodyState.CANDIDATE
+    e8_actor = E8Files()
+    old_reader = E8Reader(e8_actor)
+    old_reader.phase = "held"
+    old = AF227VerifiedCustodyAdapter(old_reader, original_receipt_sha256=original)
+    assert old.inspect_state("original-owner-test-1").selector_digest != d1.D1_HELD_SHA256
+    d1_actor.profiles["ready"] = b"unreviewed-ready-profile"
+    with pytest.raises(NativeManagerUnproved, match="profile bytes unproved"):
+        adapter.inspect_state("original-owner-test-1")
+
+
+def test_d1_file_side_only_exact_actor_and_reader(native_family_modules):
+    E8Files, E8Reader, D1Files, D1Reader, _d1 = native_family_modules
+    original, held = sha(b"original receipt"), sha(b"held receipt")
+    params = {
+        "operation": "original-owner-test-1", "original_receipt_sha256": original,
+        "held_receipt_sha256": held, "ready_receipt_sha256": None,
+        "normal_receipt_sha256": None, "current_c3_phase_receipt": lambda: sha(b"C3"),
+    }
+    d1_actor = D1Files()
+    d1_reader = D1Reader(d1_actor)
+    bind_existing_af227_file_side(files=d1_actor, reader=d1_reader, **params)
+    e8_actor = E8Files()
+    e8_reader = E8Reader(e8_actor)
+    bind_existing_af227_file_side(files=e8_actor, reader=e8_reader, **params)
+    with pytest.raises(NativeManagerUnproved, match="family mismatch"):
+        bind_existing_af227_file_side(files=e8_actor, reader=d1_reader, **params)
+    with pytest.raises(NativeManagerUnproved, match="reader differs from file actor"):
+        bind_existing_af227_file_side(files=D1Files(), reader=d1_reader, **params)

@@ -1,0 +1,177 @@
+# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | Programma: kop-add-tests | Aangemaakt in versie: 0.1.229 | Datum: 2026-11-30 | Doel: Git-nieuwheid, commentaarveiligheid, broncontrole en weigeringen testen
+"""Dependency-free integration tests for KOP on disposable local Git repositories."""
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parents[1] / "tools" / "kop" / "kop.py"
+MARKER = ("schema=blacksp1d3r.project-identity/v1\n"
+          "owner=Blacksp1d3r\nproject=Runner-MCP\n"
+          "repository=Blacksp1d3r/Runner-MCP\npurpose=Projectherkenning\n")
+
+
+class KOPTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.git("init", "-q")
+        self.git("config", "user.name", "KOP Tests")
+        self.git("config", "user.email", "kop@example.invalid")
+        (self.root / "PROJECT_IDENTITY").write_text(MARKER, encoding="utf-8")
+        self.git("add", "PROJECT_IDENTITY")
+        self.git("commit", "-qm", "root identity")
+
+    def git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=self.root, capture_output=True,
+                              text=True, check=True)
+
+    def run_kop(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(TOOL), *args], cwd=self.root,
+                              text=True, capture_output=True)
+
+    def new_file(self, name: str, content: str) -> Path:
+        target = self.root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        self.git("add", "--", name)
+        return target
+
+    def add(self, name: str, **kwargs: str) -> subprocess.CompletedProcess[str]:
+        parameters = ["add", name, "--doel", kwargs.get("purpose", "Tests verwerken"),
+                      "--versie", kwargs.get("version", "0.1.229")]
+        if "program" in kwargs:
+            parameters.extend(["--programma", kwargs["program"]])
+        return self.run_kop(*parameters)
+
+    def test_python_shebang_encoding_and_git_index_is_not_staged_by_tool(self) -> None:
+        source = "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nprint('ok')\n"
+        target = self.new_file("service.py", source)
+        self.assertEqual(self.add("service.py").returncode, 0)
+        content = target.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith(
+            "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n# KOP |"))
+        self.assertTrue(content.endswith("print('ok')\n"))
+        self.assertEqual(self.git("show", ":service.py").stdout, source)
+        self.assertEqual(self.run_kop("check").returncode, 1)
+        self.git("add", "service.py")
+        self.assertEqual(self.run_kop("check").returncode, 0)
+
+    def test_check_base_uses_committed_added_paths_only(self) -> None:
+        root_commit = self.git("rev-parse", "HEAD").stdout.strip()
+        self.new_file("src/check.js", "console.log('ok');\n")
+        self.assertEqual(self.add("src/check.js").returncode, 0)
+        self.git("add", "src/check.js")
+        self.git("commit", "-qm", "new source")
+        self.assertEqual(self.run_kop("check", "--base", root_commit).returncode, 0)
+        self.assertEqual(self.run_kop("check", "--base", "-danger").returncode, 2)
+
+    def test_existing_tracked_code_is_never_modified(self) -> None:
+        target = self.root / "existing.py"
+        target.write_text("print(1)\n", encoding="utf-8")
+        self.git("add", "existing.py")
+        self.git("commit", "-qm", "old file")
+        self.assertEqual(self.add("existing.py").returncode, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "print(1)\n")
+
+    def test_unstaged_and_dirty_staged_code_are_refused(self) -> None:
+        target = self.new_file("dirty.py", "print(1)\n")
+        target.write_text("print(2)\n", encoding="utf-8")
+        self.assertEqual(self.add("dirty.py").returncode, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "print(2)\n")
+        unstaged = self.root / "unstaged.py"
+        unstaged.write_text("pass\n", encoding="utf-8")
+        self.assertEqual(self.add("unstaged.py").returncode, 2)
+
+    def test_no_document_binary_or_data_writes(self) -> None:
+        for suffix in (".pdf", ".md", ".docx", ".xlsx", ".json", ".csv", ".yaml", ".xml"):
+            with self.subTest(suffix=suffix):
+                target = self.root / ("sample" + suffix)
+                target.write_text("test\n", encoding="utf-8")
+                self.assertEqual(self.add(target.name).returncode, 2)
+                self.assertEqual(target.read_text(encoding="utf-8"), "test\n")
+
+    def test_generated_and_vendor_excluded(self) -> None:
+        for prefix in ("vendor", "generated", "node_modules", "dist", "fixtures", ".venv"):
+            with self.subTest(prefix=prefix):
+                name = prefix + "/program.py"
+                target = self.new_file(name, "pass\n")
+                self.assertEqual(self.add(name).returncode, 2)
+                self.assertEqual(target.read_text(encoding="utf-8"), "pass\n")
+
+    def test_css_and_c_header_comment_forms(self) -> None:
+        for suffix in (".css", ".scss", ".c", ".h", ".cpp", ".hpp"):
+            with self.subTest(suffix=suffix):
+                name = "source" + suffix
+                target = self.new_file(name, "/* source */\n")
+                self.assertEqual(self.add(name).returncode, 0)
+                content = target.read_text(encoding="utf-8")
+                expected = "// KOP |" if suffix in (".cpp", ".hpp") else "/* KOP |"
+                self.assertTrue(content.startswith(expected), content)
+                self.git("add", name)
+                self.assertEqual(self.run_kop("check").returncode, 0)
+
+    def test_css_charset_refused_without_change(self) -> None:
+        target = self.new_file("style.css", '@charset "UTF-8";\nbody {}\n')
+        self.assertEqual(self.add("style.css").returncode, 2)
+        self.assertTrue(target.read_text(encoding="utf-8").startswith('@charset'))
+
+    def test_spdx_preserved_and_lines_unchanged(self) -> None:
+        source = "# SPDX-License-Identifier: MIT\nprint(1)\n"
+        target = self.new_file("licensed.py", source)
+        self.assertEqual(self.add("licensed.py").returncode, 0)
+        self.assertTrue(target.read_text(encoding="utf-8").startswith(
+            "# SPDX-License-Identifier: MIT\n# KOP |"))
+        self.assertTrue(target.read_text(encoding="utf-8").endswith("print(1)\n"))
+
+    def test_header_already_present_is_rejected(self) -> None:
+        header = ("# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | Programma: old | "
+                  "Aangemaakt in versie: 1.0 | Datum: 2026-11-30 | Doel: Testen\n")
+        target = self.new_file("again.py", header + "print(1)\n")
+        self.assertNotEqual(self.add("again.py").returncode, 0)
+        self.assertEqual(target.read_text(encoding="utf-8"), header + "print(1)\n")
+
+    def test_invalid_identity_is_refused(self) -> None:
+        target = self.new_file("unknown.py", "print(1)\n")
+        (self.root / "PROJECT_IDENTITY").write_text("not-valid", encoding="utf-8")
+        self.assertEqual(self.add("unknown.py").returncode, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "print(1)\n")
+
+    def test_pipe_newline_and_placeholder_values_refused(self) -> None:
+        target = self.new_file("purpose.py", "print(1)\n")
+        for value in ("a|b", "a\nb", "  leading", "", "TODO", "?"):
+            with self.subTest(value=value):
+                self.assertNotEqual(self.add("purpose.py", purpose=value).returncode, 0)
+                self.assertEqual(target.read_text(encoding="utf-8"), "print(1)\n")
+
+    def test_symlink_refused(self) -> None:
+        destination = self.root / "real.py"
+        destination.write_text("pass\n", encoding="utf-8")
+        (self.root / "fake.py").symlink_to(destination)
+        self.git("add", "fake.py")
+        self.assertEqual(self.add("fake.py").returncode, 2)
+        self.assertEqual(destination.read_text(encoding="utf-8"), "pass\n")
+
+    def test_identify_delegates_to_existing_scanner(self) -> None:
+        result = self.run_kop("identify", str(self.root))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('"project": "Runner-MCP"', result.stdout)
+
+    def test_check_does_not_change_any_file(self) -> None:
+        target = self.new_file("wrong.js", "console.log(1)\n")
+        before = target.read_bytes()
+        self.assertEqual(self.run_kop("check").returncode, 1)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_js_compiler_directive_refused(self) -> None:
+        target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
+        self.assertEqual(self.add("typed.ts").returncode, 2)
+        self.assertTrue(target.read_text(encoding="utf-8").startswith("///"))
+
+
+if __name__ == "__main__":
+    unittest.main()

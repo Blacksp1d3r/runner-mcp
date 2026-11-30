@@ -805,8 +805,8 @@ class AF227OwnerFixedHost(FixedHost):
             self._phase(Phase.START_CANDIDATE)
             try:
                 first, second = self.observe(), self.observe()
-            except Exception:  # noqa: BLE001 - read-only evidence can be transient
-                continue
+            except Exception:  # noqa: BLE001 - bounded read-only verification only
+                first = second = None
             if first == expected_held and second == first:
                 break
         else:

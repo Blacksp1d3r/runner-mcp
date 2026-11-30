@@ -430,7 +430,7 @@ class GuardedAF227PhaseAuthority:
             try:
                 try:
                     result = action(guard)
-                except Exception:  # noqa: BLE001 - F35 retains its existing HOLD
+                except Exception:  # F35 retains its existing HOLD
                     if request.phase is Phase.START_CANDIDATE:
                         _LOG.warning(
                             "AF227_NATIVE_HOLD_STAGE=%s",

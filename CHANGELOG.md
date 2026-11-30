@@ -1,3 +1,15 @@
+## 0.1.228 — F35 #341 bounded Held start readback (SOURCE ONLY)
+
+- After one genuinely observed Held process start, retry only read-only
+  owner/HTTP Held observations at most three times under the same active
+  authenticated F35 phase guard; require two exact consecutive Held samples
+  before preparing one native Ready receipt.
+- A persistent mismatch, lost JIT guard, or unverified process remains HOLD;
+  never retry process start, file CAS, SQL claim, or service effects.
+- Add transient and persistent observation race regressions. Historical D1
+  production cutover remains separately gated; existing F35 incident was
+  rolled back to the original Git-installed API, not promoted.
+
 ## 0.1.227 — #341 bind AF227 D1 native actor to existing FixedHost (SOURCE ONLY)
 
 - Accept only the AF227-owned exact `D1NativeFiles`, `D1NativeCustodyReader`

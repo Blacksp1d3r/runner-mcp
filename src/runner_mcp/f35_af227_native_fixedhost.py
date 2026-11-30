@@ -796,8 +796,20 @@ class AF227OwnerFixedHost(FixedHost):
             or not _sha(self._held_sha) or self._ready_sha is not None
         ):
             raise NativeManagerUnproved("Held not ready for first Ready receipt")
-        first, second = self.observe(), self.observe()
-        if first != expected_held or second != first:
+        # The just-started Held process may still be settling its read-only
+        # manager/HTTP evidence. Do not classify a short observation race as
+        # a failed process effect. Retry ONLY observations, under the SAME
+        # authenticated F35 phase guard; never repeat a start or native write.
+        # Admission still requires two consecutive exact Held samples.
+        for _ in range(3):
+            self._phase(Phase.START_CANDIDATE)
+            try:
+                first, second = self.observe(), self.observe()
+            except Exception:  # noqa: BLE001 - read-only evidence can be transient
+                continue
+            if first == expected_held and second == first:
+                break
+        else:
             raise NativeManagerUnproved("Held process/manager not independently stable")
         self._phase(Phase.START_CANDIDATE)
         staged = self._files.prepare_ready_from_held(

@@ -698,14 +698,14 @@ class AF227OwnerFixedHost(FixedHost):
     def observe(self) -> Observation:
         try:
             manager = self._manager.observe()
-        except Exception:  # noqa: BLE001 - keep exact existing fail-closed exception
+        except Exception:  # Preserve original refusal semantics
             self._log_start_observation_failure(
                 _NativePreparationStage.START_MANAGER_READBACK,
             )
             raise
         try:
             disk = self._disk()
-        except Exception:  # noqa: BLE001 - keep exact existing fail-closed exception
+        except Exception:  # Preserve original refusal semantics
             self._log_start_observation_failure(
                 _NativePreparationStage.START_DISK_READBACK,
             )
@@ -760,7 +760,7 @@ class AF227OwnerFixedHost(FixedHost):
                 # measurement; missing headers never fall back to disk identity.
                 try:
                     actual = self._loaded.inspect_loaded(manager.generation)
-                except Exception:  # noqa: BLE001 - preserve owner witness failure
+                except Exception:  # Preserve original owner witness refusal
                     self._log_start_observation_failure(
                         _NativePreparationStage.START_LOADED_READBACK,
                     )

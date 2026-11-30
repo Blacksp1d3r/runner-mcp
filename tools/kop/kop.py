@@ -96,6 +96,10 @@ def insertion(source: bytes, suffix: str, header: str) -> bytes:
         if not lines[index].endswith(("\n", "\r\n")):
             raise Refused("coderingsregel zonder regeleinde")
         index += 1
+    if suffix == ".py" and any(
+        CODING.match(lines[i]) for i in range(index, min(2, len(lines)))
+    ):
+        raise Refused("coderingsregel op onzekere positie in eerste twee regels")
     while index < len(lines) and lines[index].lstrip().startswith(SPDX):
         index += 1
     # A CSS @charset must occupy the beginning of a stylesheet; no safe generic insertion.
@@ -103,9 +107,15 @@ def insertion(source: bytes, suffix: str, header: str) -> bytes:
             and content.lstrip("\ufeff \t\r\n").lower().startswith("@charset")):
         raise Refused("stylesheet met @charset: handmatige plaatsing vereist")
     if suffix in {".js", ".jsx", ".ts", ".tsx"} and index < len(lines) and (
-        lines[index].startswith("///") or lines[index].startswith("// @flow")
+        lines[index].startswith("///")
+        or lines[index].startswith(("// @flow", "// @ts-check", "// @ts-nocheck",
+                                       "// @jsx", "// @jsxImportSource"))
     ):
         raise Refused("bron heeft verplichte compilercommentaar bovenaan")
+    if suffix in {".sh", ".bash"} and index < len(lines) and (
+        lines[index].startswith("# shellcheck")
+    ):
+        raise Refused("shellcheck-richtlijn bovenaan moet behouden blijven")
     prefix = COMMENTS[suffix]
     if not prefix:
         raise Refused("onbekende commentaarstijl")

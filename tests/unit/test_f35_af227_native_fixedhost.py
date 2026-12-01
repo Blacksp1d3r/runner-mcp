@@ -30,6 +30,7 @@ from runner_mcp.bounded_maintenance_executor import (
 from runner_mcp.f35_af227_native_fixedhost import (
     AF227LegacyOriginalGitSourceObservation,
     AF227LegacyOriginalObservation,
+    AF227LoadedOwnerObservation,
     AF227NativeDiskObservation,
     AF227OriginalGitSourcePin,
     AF227OwnerFixedHost,
@@ -37,6 +38,7 @@ from runner_mcp.f35_af227_native_fixedhost import (
     GuardedAF227PhaseAuthority,
     NativeManagerUnproved,
     bind_existing_af227_file_side,
+    native_policy_digest,
 )
 from runner_mcp.f35_original_api_native_manager import OriginalOwnerUserSystemd, OwnerSystemdSample
 
@@ -1194,6 +1196,210 @@ def native_family_modules(monkeypatch):
     monkeypatch.setattr(pkg, "af227_e8_native_custody", e8_custody, raising=False)
     monkeypatch.setattr(pkg, "af227_d1_native", d1, raising=False)
     return E8NativeFiles, E8NativeCustodyReader, D1NativeFiles, D1NativeCustodyReader, d1
+
+
+
+def _sealed_normal_d1_lab_contract(monkeypatch, native_family_modules):
+    """Source-only contract double for AF #1075, not a loaded-code attestation."""
+    import sys
+    from types import ModuleType
+
+    _e8_files, _e8_reader, D1Files, D1Reader, d1 = native_family_modules
+    original = sha(b"native-original-receipt")
+    ready = sha(b"native-ready-receipt")
+    normal = sha(b"native-normal-receipt")
+    base = owner_binding()
+    artifact = base.candidate.artifact_digest
+    binding = replace(
+        base, receipt_digest=original,
+        candidate=Release(d1.D1_HELD_SHA256, artifact),
+        promotion=Promotion(Release(d1.D1_READY_SHA256, artifact), ready),
+    )
+    generation = Generation(binding.original_generation.boot, 24512, 14428)
+    sample = OwnerSystemdSample(
+        boot=generation.boot, generation=generation, unit_loaded=True,
+        state="active", cgroup_empty=False, listener="owned", pending_jobs=0,
+        need_daemon_reload=True, effective_restart="no", force_restart_empty=True,
+        restart_count=0,
+    )
+    current = {"sample": sample, "read_count": 0, "drift": False}
+    manager = OriginalOwnerUserSystemd(
+        unit="disposable-owner-test.service", owner_uid=os.geteuid(),
+        listener_port=13579, backend=object(),
+    )
+
+    def manager_observe():
+        current["read_count"] += 1
+        if current["drift"] and current["read_count"] >= 2:
+            return replace(current["sample"], pending_jobs=1)
+        return current["sample"]
+
+    monkeypatch.setattr(manager, "observe", manager_observe)
+    files = D1Files()
+    reader = D1Reader(files)
+    reader.phase = "ready"
+    custody = AF227VerifiedCustodyAdapter(
+        reader, original_receipt_sha256=original,
+    )
+
+    module = ModuleType("aifordable_api.af227_loaded_owner")
+
+    class AF227ActualLoadedOwnerReader:
+        def __init__(self):
+            self.calls = []
+            self.readiness = "ready"
+            self.artifact = artifact
+
+        def inspect_loaded(self, selected, *, published_normal_pending_reload=False):
+            self.calls.append((selected, published_normal_pending_reload))
+            return AF227LoadedOwnerObservation(
+                selected, self.artifact, self.readiness,
+            )
+
+    module.AF227ActualLoadedOwnerReader = AF227ActualLoadedOwnerReader
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    loaded = AF227ActualLoadedOwnerReader()
+    instance = AF227OwnerFixedHost(
+        binding=binding, manager=manager, files=files, custody=custody,
+        loaded=loaded, normal_profile=None, authority=EffectAuthority(),
+    )
+
+    # The existing private M->P owner binds only a genuinely pending Normal
+    # native receipt, before P publishes the Normal inode. No new phase grant.
+    pending = AF227NativeDiskObservation(
+        operation=binding.operation, profile="ready",
+        selector_digest=binding.promotion.ready.selector_digest,
+        custody=CustodyProof(CustodyState.CANDIDATE, ready),
+        held_receipt_sha256=sha(b"native-held-receipt"),
+        ready_receipt_sha256=ready,
+        normal_receipt_sha256=normal,
+    )
+    instance._ready_sha = ready
+    instance._normal_sha = normal
+    monkeypatch.setattr(instance, "_disk", lambda: pending)
+    profile = NormalPolicyProfile(
+        release=Release(d1.D1_NORMAL_SHA256, artifact),
+        custody_receipt_digest=normal,
+        maintenance_policy_digest=native_policy_digest(sample),
+        normal_policy_digest=sha(b"post-N-on-failure"),
+        normal_force_restart_empty=True,
+    )
+    instance.bind_prepared_normal_profile(profile)
+    assert instance._normal_profile_sealed is True
+    monkeypatch.setattr(
+        instance, "_disk", AF227OwnerFixedHost._disk.__get__(instance),
+    )
+    reader.phase = "normal"
+    return instance, loaded, current, generation
+
+
+def test_native_normal_p_pending_reload_requires_exact_d1_sealed_profile(
+    monkeypatch, native_family_modules,
+):
+    instance, loaded, current, generation = _sealed_normal_d1_lab_contract(
+        monkeypatch, native_family_modules,
+    )
+    observed = instance.observe()
+    assert observed.generation == generation
+    assert observed.selector_digest == instance._normal_profile.release.selector_digest
+    assert observed.custody.receipt_digest == instance._normal_profile.custody_receipt_digest
+    assert observed.need_daemon_reload is True
+    assert observed.readiness == "ready"
+    assert loaded.calls == [(generation, True)]
+    assert current["read_count"] >= 2
+    # After an independently performed N, normal loaded-code checking is
+    # again the unmodified strict AF227 default, never a permanent bypass.
+    current["sample"] = replace(
+        current["sample"], need_daemon_reload=False, effective_restart="on-failure",
+    )
+    strict = instance.observe()
+    assert strict.need_daemon_reload is False
+    assert loaded.calls[-1] == (generation, False)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unsealed-profile",
+        "no-promotion",
+        "wrong-loaded-reader",
+        "pending-restart-policy",
+        "pending-force-set",
+        "pending-jobs",
+        "pending-cgroup",
+        "normal-receipt",
+        "loaded-readiness",
+        "loaded-artifact",
+        "manager-drift",
+    ],
+)
+def test_native_normal_p_pending_reload_rejects_missing_proof(
+    monkeypatch, native_family_modules, change,
+):
+    instance, loaded, current, _generation = _sealed_normal_d1_lab_contract(
+        monkeypatch, native_family_modules,
+    )
+    if change == "unsealed-profile":
+        instance._normal_profile_sealed = False
+    elif change == "no-promotion":
+        instance._binding = replace(instance._binding, promotion=None)
+    elif change == "wrong-loaded-reader":
+        class UnverifiedReader:
+            def inspect_loaded(self, *_args, **_kwargs):
+                raise AssertionError("unapproved reader invoked")
+        instance._loaded = UnverifiedReader()
+    elif change == "pending-restart-policy":
+        current["sample"] = replace(current["sample"], effective_restart="on-failure")
+    elif change == "pending-force-set":
+        current["sample"] = replace(current["sample"], force_restart_empty=False)
+    elif change == "pending-jobs":
+        current["sample"] = replace(current["sample"], pending_jobs=1)
+    elif change == "pending-cgroup":
+        current["sample"] = replace(current["sample"], cgroup_empty=True)
+    elif change == "normal-receipt":
+        instance._normal_profile = replace(
+            instance._normal_profile,
+            custody_receipt_digest=sha(b"alien-pending-normal-receipt"),
+        )
+    elif change == "loaded-readiness":
+        loaded.readiness = "held"
+    elif change == "loaded-artifact":
+        loaded.artifact = sha(b"wrong-candidate-wheel")
+    elif change == "manager-drift":
+        current["drift"] = True
+
+    with pytest.raises(NativeManagerUnproved):
+        instance.observe()
+    # Read-only failure: no file actor, phase, daemon-reload, SQL, or CI effect.
+    if change not in ("loaded-readiness", "loaded-artifact", "manager-drift"):
+        assert loaded.calls == []
+
+
+def test_native_normal_pending_does_not_opt_in_without_actual_d1_custody(
+    tmp_path, monkeypatch,
+):
+    instance, _files, _auth = host(tmp_path)
+    binding = instance._binding
+    instance._manager.observe = lambda: OwnerSystemdSample(
+        boot=binding.original_generation.boot,
+        generation=Generation(binding.original_generation.boot, 24301, 99888),
+        unit_loaded=True, state="active", cgroup_empty=False, listener="owned",
+        pending_jobs=0, need_daemon_reload=True, effective_restart="no",
+        force_restart_empty=True, restart_count=0,
+    )
+    # A fake Normal profile/selector cannot unlock the AF227 opt-in;
+    # the existing original/held/ready/normal strict reader remains.
+    instance._custody.sample = AF227NativeDiskObservation(
+        operation=binding.operation, profile="normal",
+        selector_digest=instance._normal_profile.release.selector_digest,
+        custody=CustodyProof(
+            CustodyState.CANDIDATE, instance._normal_profile.custody_receipt_digest,
+        ),
+        ready_receipt_sha256=binding.promotion.receipt_digest,
+        normal_receipt_sha256=instance._normal_profile.custody_receipt_digest,
+    )
+    with pytest.raises(NativeManagerUnproved):
+        instance.observe()
 
 
 def test_d1_exact_native_family_roles_and_e8_roles_remain_distinct(native_family_modules):

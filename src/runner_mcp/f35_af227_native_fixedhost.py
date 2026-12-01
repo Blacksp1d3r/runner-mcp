@@ -555,6 +555,10 @@ class AF227OwnerFixedHost(FixedHost):
         self._legacy_original = legacy_original
         self._original_git_source_pin = original_git_source_pin
         self._normal_profile = normal_profile
+        # The P->N pending-reload witness is available only after the actual
+        # native Normal pending receipt was sealed through the existing
+        # bind_prepared_normal_profile proof, never from constructor input.
+        self._normal_profile_sealed = False
         self._f35 = authority
         self._side_factory = side_factory
         self._held_sha: str | None = None
@@ -695,6 +699,74 @@ class AF227OwnerFixedHost(FixedHost):
         ):
             _LOG.warning("AF227_NATIVE_OBSERVATION_STAGE=%s", stage.value)
 
+    def _inspect_loaded_pending_normal(
+        self, manager: OwnerSystemdSample, disk: AF227NativeDiskObservation,
+    ) -> AF227LoadedOwnerObservation:
+        """Only AF227 D1's sealed P/Normal disk can admit the loaded Ready code.
+
+        A published Normal file can make systemd NeedDaemonReload true while
+        its already-loaded Ready process continues with Restart=no. This is a
+        *read-only* witness, never an authorization for P replay, N or SQL.
+        The real AF227 owner reader still proves loaded wheel, RECORD, process
+        generation and all HTTP attestation headers.
+        """
+        try:
+            from aifordable_api.af227_d1_native import D1NativeCustodyReader, D1NativeFiles
+            from aifordable_api.af227_loaded_owner import AF227ActualLoadedOwnerReader
+        except ImportError as exc:
+            raise NativeManagerUnproved("AF227 D1 pending-reload owner unavailable") from exc
+        profile = self._normal_profile
+        promotion = self._binding.promotion
+        if (
+            disk.profile != "normal"
+            or type(self._files) is not D1NativeFiles
+            or type(self._custody) is not AF227VerifiedCustodyAdapter
+            or type(self._custody.native_reader) is not D1NativeCustodyReader
+            or getattr(self._custody.native_reader, "_actor", None) is not self._files
+            or type(self._loaded) is not AF227ActualLoadedOwnerReader
+            or self._normal_profile_sealed is not True
+            or type(profile) is not NormalPolicyProfile
+            or type(promotion) is not Promotion
+            or profile.release.artifact_digest != promotion.ready.artifact_digest
+            or not _sha(self._normal_sha)
+            or not _sha(self._ready_sha)
+            or disk.normal_receipt_sha256 != profile.custody_receipt_digest
+            or disk.normal_receipt_sha256 != self._normal_sha
+            or disk.ready_receipt_sha256 != promotion.receipt_digest
+            or disk.ready_receipt_sha256 != self._ready_sha
+            or disk.custody != CustodyProof(
+                CustodyState.CANDIDATE, profile.custody_receipt_digest,
+            )
+            or type(manager) is not OwnerSystemdSample
+            or manager.state != "active"
+            or manager.listener != "owned"
+            or manager.cgroup_empty is not False
+            or manager.unit_loaded is not True
+            or type(manager.generation) is not Generation
+            or manager.need_daemon_reload is not True
+            or manager.effective_restart != "no"
+            or manager.force_restart_empty is not True
+            or profile.normal_force_restart_empty is not True
+            or manager.pending_jobs != 0
+            or native_policy_digest(manager) != profile.maintenance_policy_digest
+        ):
+            raise NativeManagerUnproved("genuine D1 P-pending Normal profile unproved")
+        actual = self._loaded.inspect_loaded(
+            manager.generation, published_normal_pending_reload=True,
+        )
+        if (
+            type(actual) is not AF227LoadedOwnerObservation
+            or actual.generation != manager.generation
+            or actual.artifact_digest != profile.release.artifact_digest
+            or actual.readiness != "ready"
+        ):
+            raise NativeManagerUnproved("D1 P-pending Ready loaded code unproved")
+        # Independent post-loaded-readback stability is mandatory: the AF227
+        # owner reader already double-checks its process/header/RECORD proof.
+        if self._manager.observe() != manager or self._disk() != disk:
+            raise NativeManagerUnproved("D1 Normal pending-reload evidence drifted")
+        return actual
+
     def observe(self) -> Observation:
         try:
             manager = self._manager.observe()
@@ -759,7 +831,10 @@ class AF227OwnerFixedHost(FixedHost):
                 # New candidates ALWAYS require actual imported code/origin
                 # measurement; missing headers never fall back to disk identity.
                 try:
-                    actual = self._loaded.inspect_loaded(manager.generation)
+                    if disk.profile == "normal" and manager.need_daemon_reload is True:
+                        actual = self._inspect_loaded_pending_normal(manager, disk)
+                    else:
+                        actual = self._loaded.inspect_loaded(manager.generation)
                 except Exception:  # Preserve original owner witness refusal
                     self._log_start_observation_failure(
                         _NativePreparationStage.START_LOADED_READBACK,
@@ -1038,6 +1113,7 @@ class AF227OwnerFixedHost(FixedHost):
         ):
             self._normal_profile = None
             raise NativeManagerUnproved("actual native Normal pending identity unproved")
+        self._normal_profile_sealed = True
 
     def prepared_normal_receipt_sha256(self) -> str:
         """Only the F35-authenticated owner may bind this actual durable SHA to P."""

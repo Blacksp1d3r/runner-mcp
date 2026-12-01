@@ -25,13 +25,13 @@ from runner_mcp.bounded_maintenance_executor import (
     BoundedMaintenanceExecutor,
     NormalConfirmationEvidence,
     NormalPolicyPhasePlan,
+    Outcome,
+    Phase,
+    Request,
     RetainedNormalNPlan,
     RetainedPReconciliation,
     retained_normal_n_confirmation_matches,
     retained_normal_n_predecessor_matches,
-    Outcome,
-    Phase,
-    Request,
 )
 
 P_REQUEST = Request(

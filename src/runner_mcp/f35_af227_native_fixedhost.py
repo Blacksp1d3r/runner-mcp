@@ -31,7 +31,9 @@ from .bounded_maintenance_executor import (
     PhaseGuard,
     PolicySample,
     Promotion,
+    ReconciledNormalPPredecessor,
     Request,
+    RetainedReconciledNormalNPlan,
 )
 from .f35_original_api_native_manager import (
     NativeManagerUnproved,
@@ -424,6 +426,34 @@ class GuardedAF227PhaseAuthority:
         self._authority = authority
         self._host = host
 
+    def verify_retained_reconciled_n(
+        self, request: Request, plan: RetainedReconciledNormalNPlan,
+    ) -> None:
+        """Authorize no effect: recheck original F35 event15 IN current N guard.
+
+        Only the same original F35 authority implementing this exact method
+        may read back its event14 HOLD/event15 reconciliation and SQL+CI fence.
+        An arbitrary caller-supplied predecessor never creates authority.
+        """
+        host = self._host
+        if (
+            type(plan) is not RetainedReconciledNormalNPlan
+            or type(request) is not Request
+            or request.binding != host._binding
+            or host._retained_reconciled_n != plan.predecessor
+            or host._normal_profile != plan.profile
+        ):
+            raise NativeManagerUnproved("retained N guard or host binding changed")
+        host._phase(Phase.CONFIRM_NORMAL_POLICY)
+        verified = host._retained_p_owner_readback()
+        if verified != plan.predecessor or host.observe_policy() != plan.pending:
+            raise NativeManagerUnproved("retained original Native P/loaded process drift")
+        owner = getattr(self._authority, "verify_retained_reconciled_n", None)
+        if not callable(owner):
+            raise NativeManagerUnproved("original F35 reconciled N authority missing")
+        owner(request, plan)
+        host._phase(Phase.CONFIRM_NORMAL_POLICY)
+
     def execute_once(
         self, request: Request, action: Callable[[PhaseGuard], Outcome],
     ) -> Outcome:
@@ -559,6 +589,7 @@ class AF227OwnerFixedHost(FixedHost):
         # native Normal pending receipt was sealed through the existing
         # bind_prepared_normal_profile proof, never from constructor input.
         self._normal_profile_sealed = False
+        self._retained_reconciled_n: ReconciledNormalPPredecessor | None = None
         self._f35 = authority
         self._side_factory = side_factory
         self._held_sha: str | None = None
@@ -724,7 +755,15 @@ class AF227OwnerFixedHost(FixedHost):
             or type(self._custody.native_reader) is not D1NativeCustodyReader
             or getattr(self._custody.native_reader, "_actor", None) is not self._files
             or type(self._loaded) is not AF227ActualLoadedOwnerReader
-            or self._normal_profile_sealed is not True
+            or not (
+                self._normal_profile_sealed is True
+                or (
+                    type(self._retained_reconciled_n)
+                    is ReconciledNormalPPredecessor
+                    and self._retained_p_owner_readback()
+                    == self._retained_reconciled_n
+                )
+            )
             or type(profile) is not NormalPolicyProfile
             or type(promotion) is not Promotion
             or profile.release.artifact_digest != promotion.ready.artifact_digest
@@ -1085,6 +1124,87 @@ class AF227OwnerFixedHost(FixedHost):
         after, readback = self.observe(), self.observe()
         if after != expected_ready or readback != after:
             raise NativeManagerUnproved("prepared Normal altered Ready process/manager")
+
+    def _retained_p_owner_readback(self) -> ReconciledNormalPPredecessor:
+        """Revalidate SAME F35 event15+SQL/CI before each pending-N sample.
+
+        The original F35 owner owns the running flock and independently
+        authenticates AF227 Native and actual D1 loaded code. This never
+        reconstructs P as OBSERVED and cannot authorize a native effect.
+        """
+        attest = getattr(self._f35, "attest_retained_reconciled_p_host", None)
+        if not callable(attest) or self._normal_profile is None:
+            raise NativeManagerUnproved("original F35 reconciled P owner absent")
+        manager = self._manager.observe()
+        disk = self._custody.inspect_state(self._binding.operation)
+        proof = attest(self._binding, self._normal_profile, manager, disk)
+        if (
+            type(proof) is not ReconciledNormalPPredecessor
+            or proof.operation != self._binding.operation
+            or proof.ready_receipt_sha256 != disk.ready_receipt_sha256
+            or proof.normal_receipt_sha256 != disk.normal_receipt_sha256
+            or proof.normal_receipt_sha256 != self._normal_profile.custody_receipt_digest
+            or proof.live_generation != manager.generation
+            or proof.live_generation == self._binding.original_generation
+            or manager.need_daemon_reload is not True
+            or manager.effective_restart != "no"
+            or manager.force_restart_empty is not True
+            or manager.pending_jobs != 0
+            or disk.profile != "normal"
+            or disk.selector_digest != self._normal_profile.release.selector_digest
+            or disk.custody != CustodyProof(
+                CustodyState.CANDIDATE, self._normal_profile.custody_receipt_digest,
+            )
+            or self._manager.observe() != manager
+            or self._custody.inspect_state(self._binding.operation) != disk
+        ):
+            raise NativeManagerUnproved("real retained F35 Normal P source unavailable")
+        return proof
+
+    def bind_retained_reconciled_normal_profile(
+        self, profile: NormalPolicyProfile,
+    ) -> RetainedReconciledNormalNPlan:
+        """Owner rebind for ALREADY-published Normal P, no native effect.
+
+        The previous in-memory `_normal_profile_sealed` cannot be recreated
+        from current disk. Require a *different*, owner-authenticated F35
+        event14 HOLD + event15 RECONCILED contract, same Native Normal and
+        live Ready-loaded D1. No generic P replay or source-provided digest.
+        """
+        if (
+            type(profile) is not NormalPolicyProfile
+            or self._normal_profile is not None
+            or self._retained_reconciled_n is not None
+            or self._normal_profile_sealed is not False
+            or self._binding.promotion is None
+            or profile.release.artifact_digest
+            != self._binding.promotion.ready.artifact_digest
+            or profile.release.selector_digest
+            != self._expected_native_profile_hash("normal")
+        ):
+            raise NativeManagerUnproved("retained Normal predecessor precondition")
+        self._normal_profile = profile
+        try:
+            proof = self._retained_p_owner_readback()
+            self._retained_reconciled_n = proof
+            current, again = self.observe_policy(), self.observe_policy()
+            # The valid N request is minted by the original owner separately;
+            # the plan returned here alone is intentionally non-authorizing.
+            if (
+                current != again
+                or current.observation.generation != proof.live_generation
+                or current.observation.need_daemon_reload is not True
+                or self._retained_p_owner_readback() != proof
+                or not _sha(proof.reconciliation_event_sha256)
+                or not _sha(proof.p_hold_event_sha256)
+                or not _sha(proof.observed_ready_event_sha256)
+            ):
+                raise NativeManagerUnproved("reconciled Normal D1 owner readback drift")
+            return RetainedReconciledNormalNPlan(profile, proof, current)
+        except Exception:
+            self._normal_profile = None
+            self._retained_reconciled_n = None
+            raise
 
     def bind_prepared_normal_profile(self, profile: NormalPolicyProfile) -> None:
         """Admit ONLY already native-prepared Normal before constructing P plan.

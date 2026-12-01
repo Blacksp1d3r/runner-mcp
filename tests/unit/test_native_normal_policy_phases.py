@@ -328,7 +328,11 @@ def test_retained_fifth_wrong_role_and_post_n_or_missing_owner_are_refused():
 
 @pytest.mark.parametrize("field,value", [
     ("prior_publication_receipt_digest", PRIOR),
+    ("prior_publication_receipt_digest", False),
     ("before", BEFORE),
+    ("before", object()),
+    ("confirmed", object()),
+    ("readback", object()),
     ("confirmed", P_SAMPLE),
     ("readback", P_SAMPLE),
     ("confirmed", replace(AFTER, restart_count=AFTER.restart_count + 1)),

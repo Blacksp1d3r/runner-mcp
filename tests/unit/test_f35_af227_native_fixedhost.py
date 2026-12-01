@@ -30,6 +30,7 @@ from runner_mcp.bounded_maintenance_executor import (
 from runner_mcp.f35_af227_native_fixedhost import (
     AF227LegacyOriginalGitSourceObservation,
     AF227LegacyOriginalObservation,
+    AF227LoadedOwnerObservation,
     AF227NativeDiskObservation,
     AF227OriginalGitSourcePin,
     AF227OwnerFixedHost,

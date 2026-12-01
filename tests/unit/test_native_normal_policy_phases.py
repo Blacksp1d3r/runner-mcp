@@ -281,7 +281,7 @@ def test_fifth_retained_p_reconciliation_is_distinct_from_observed_publication()
 @pytest.mark.parametrize("field,value", [
     ("operation", "other-operation"),
     ("ready_observed_event12_sha256", "9" * 64),
-    ("hold_event14_sha256", "9" * 64),
+    ("hold_event14_sha256", "invalid"),
     ("reconciled_event15_sha256", "0" * 64),
     ("original_sql_claim_sha256", "invalid"),
     ("original_ci_hold_sha256", False),

@@ -529,6 +529,116 @@ class NormalPolicyPhasePlan:
     publication_receipt_digest: str | None = None
 
 
+
+@dataclass(frozen=True, slots=True)
+class ReconciledNormalPPredecessor:
+    """Owner-verified *distinct* P-HOLD reconciliation, NOT OBSERVED-P.
+
+    This is only a typed value. The original F35 SQL/CI/JOURNAL owner must
+    authenticate each field against the actual immutable 14+15-event chain,
+    authenticated AF227 Native and live D1 process under its existing lock.
+    Caller-supplied values do NOT authorize any phase or daemon reload.
+    """
+
+    operation: str
+    observed_ready_event_sha256: str  # genuine original event12
+    p_hold_event_sha256: str  # original event14, never changed
+    reconciliation_event_sha256: str  # appended original event15
+    original_sql_claim_fingerprint: str
+    original_ci_hold_sha256: str
+    ready_receipt_sha256: str
+    normal_receipt_sha256: str
+    live_generation: Generation
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedReconciledNormalNPlan:
+    """Alternative N-only predecessor. P was reconciled, NEVER observed.
+
+    Unlike NormalPolicyPhasePlan, this carries the original historical P HOLD
+    and later fsynced reconciliation. The original F35 authority must verify
+    it live under the SAME reserved N JIT guard. It cannot authorize itself.
+    """
+
+    profile: NormalPolicyProfile
+    predecessor: ReconciledNormalPPredecessor
+    pending: PolicySample
+
+
+def _reconciled_n_plan_valid(
+    binding: Binding, request: Request, plan: object,
+) -> bool:
+    """Strict shape/current pending-N consistency, NOT owner authenticity."""
+    if (
+        type(plan) is not RetainedReconciledNormalNPlan
+        or not _normal_policy_profile(binding, plan.profile)
+        or type(plan.predecessor) is not ReconciledNormalPPredecessor
+        or not _policy_sample(plan.pending)
+        or request.phase is not Phase.CONFIRM_NORMAL_POLICY
+        or binding.promotion is None
+        or request.lineage is None
+    ):
+        return False
+    p, before, profile = plan.predecessor, plan.pending, plan.profile
+    o = before.observation
+    return (
+        p.operation == binding.operation
+        and all(_digest(value) and value != "0" * 64 for value in (
+            p.observed_ready_event_sha256, p.p_hold_event_sha256,
+            p.reconciliation_event_sha256, p.original_sql_claim_fingerprint,
+            p.original_ci_hold_sha256, p.ready_receipt_sha256,
+            p.normal_receipt_sha256,
+        ))
+        and len({
+            p.observed_ready_event_sha256, p.p_hold_event_sha256,
+            p.reconciliation_event_sha256,
+        }) == 3
+        and p.ready_receipt_sha256 == binding.promotion.receipt_digest
+        and p.normal_receipt_sha256 == profile.custody_receipt_digest
+        and _generation(p.live_generation)
+        and p.live_generation != binding.original_generation
+        and p.live_generation != request.lineage.held_generation
+        and p.live_generation.boot == binding.original_generation.boot
+        and request.retired == binding.original_generation
+        and request.expected_before == o
+        and o.generation == p.live_generation
+        and o.target == binding.target and o.manager == binding.manager
+        and o.boot == binding.original_generation.boot
+        and o.selector_digest == profile.release.selector_digest
+        and o.artifact_digest == profile.release.artifact_digest
+        and o.custody == CustodyProof(
+            CustodyState.CANDIDATE, p.normal_receipt_sha256,
+        )
+        and o.state == "active" and o.readiness == "ready"
+        and o.listener == "owned" and o.cgroup_empty is False
+        and o.unit_loaded is True and o.pending_jobs == 0
+        and o.need_daemon_reload is True
+        and before.effective_restart == "no"
+        and before.force_restart_empty is True
+        and before.policy_digest == profile.maintenance_policy_digest
+        and profile.normal_force_restart_empty is True
+    )
+
+
+def _reconciled_n_observed(
+    binding: Binding, plan: RetainedReconciledNormalNPlan,
+    after: PolicySample, readback: PolicySample,
+) -> bool:
+    """Existing loaded SAME D1 PID/Normal policy and original Native custody."""
+    before = plan.pending
+    old = before.observation
+    normal = after.observation
+    return (
+        _policy_sample(after) and _policy_sample(readback)
+        and readback == after
+        and normal == replace(old, need_daemon_reload=False)
+        and after.effective_restart == "on-failure"
+        and after.force_restart_empty is plan.profile.normal_force_restart_empty
+        and after.policy_digest == plan.profile.normal_policy_digest
+        and after.restart_count == before.restart_count
+        and normal.artifact_digest == binding.promotion.ready.artifact_digest
+    )
+
 def _af227_role_receipt_is_distinct(
     binding: Binding, profile: NormalPolicyProfile, receipt: object,
 ) -> bool:
@@ -881,7 +991,7 @@ class BoundedMaintenanceExecutor:
         binding: Binding,
         host: FixedHost,
         authority: FabricPhaseAuthority | None = None,
-        normal_plan: NormalPolicyPhasePlan | None = None,
+        normal_plan: NormalPolicyPhasePlan | RetainedReconciledNormalNPlan | None = None,
     ) -> None:
         if not _binding(binding):
             raise ValueError("invalid private maintenance binding")
@@ -942,6 +1052,26 @@ class BoundedMaintenanceExecutor:
                 ),
             )
             after = published
+        elif type(plan) is RetainedReconciledNormalNPlan:
+            # Original P finished on disk but the old in-memory P receipt was
+            # lost. The durable F35 event14 remains HOLD; separate event15 is
+            # RECONCILED and must be reauthenticated DURING the N reservation,
+            # not synthesized as an OBSERVED-P receipt for the old N branch.
+            if before_policy != plan.pending:
+                return Outcome("BLOCKED", "retained-normal-preimage-unproved")
+            verifier = getattr(self._authority, "verify_retained_reconciled_n", None)
+            if not callable(verifier):
+                return Outcome("BLOCKED", "retained-reconciled-authority-unavailable")
+            check_guard()
+            verifier(request, plan)
+            check_guard()
+            mutate(self._host.reload_manager)
+            confirmed = self._host.observe_policy()
+            readback = self._host.observe_policy()
+            verified = _reconciled_n_observed(
+                binding, plan, confirmed, readback,
+            )
+            after = confirmed
         else:
             # Existing authenticated owner must supply real P receipt, not
             # infer it from the already-published Normal selector.
@@ -1089,11 +1219,13 @@ class BoundedMaintenanceExecutor:
         binding = self._binding
         if not _valid_request(binding, request):
             return Outcome("BLOCKED", "invalid-phase-binding")
-        if (
-            request.phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY)
-            and not _normal_phase_plan_valid(binding, request, self._normal_plan)
-        ):
-            return Outcome("BLOCKED", "normal-policy-owner-unavailable")
+        if request.phase in (Phase.PUBLISH_NORMAL_POLICY, Phase.CONFIRM_NORMAL_POLICY):
+            if type(self._normal_plan) is RetainedReconciledNormalNPlan:
+                valid = _reconciled_n_plan_valid(binding, request, self._normal_plan)
+            else:
+                valid = _normal_phase_plan_valid(binding, request, self._normal_plan)
+            if not valid:
+                return Outcome("BLOCKED", "normal-policy-owner-unavailable")
         if (
             request.phase in (
                 Phase.STOP_PUBLISHED_NORMAL, Phase.RESTORE_ORIGINAL_AFTER_P,

@@ -1,3 +1,23 @@
+## 0.1.230 — #341 strict AF227 Normal P pending-reload witness (SOURCE ONLY)
+
+- Integrate AF227's explicit loaded-D1 `published_normal_pending_reload=True`
+  reader option only after the actual D1 native Normal disk/receipt identity
+  and a previously sealed pending Normal profile are bound to the exact
+  Ready promotion and same loaded process generation.
+- Require the real original user-systemd manager to attest active owned listener,
+  unchanged process, `NeedDaemonReload=True`, effective `Restart=no`,
+  empty force-restart set, no pending jobs and exact maintenance policy digest.
+  Double-check manager and native disk after the AF227 loaded wheel/RECORD/
+  headers proof. Missing or older AF227 witness remains fail-closed.
+- Held, Ready, Original and post-N Normal retain the original strict loaded
+  reader path; no generic reload bypass, synthetic P/Observed receipt, replay,
+  service effect or SQL/CI handling. Target F35's real 14-event P-HOLD remains
+  under its separate owner journal/append-only recovery and ACK authority.
+- Unit contract tests exercise both gated success and negative proof cases.
+  The AF227 counterpart is tracked independently as AIfordable PR #1075;
+  this source acceptance is not permission to load a new API owner source,
+  execute N or release the fifth SQL claim or original CI.
+
 ## 0.1.229 — #341 typed AF227 Held-to-Ready HOLD stages (SOURCE ONLY)
 
 - Preserve the existing one-shot F35 operation, three read-only Held samples,

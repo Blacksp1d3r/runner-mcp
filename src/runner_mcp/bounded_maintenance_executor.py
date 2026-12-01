@@ -647,6 +647,143 @@ def af227_normal_policy_evidence_matches(
     )
 
 
+
+@dataclass(frozen=True, slots=True)
+class RetainedPReconciliation:
+    """F35 original event14 HOLD and appended event15 RECONCILED; NOT observed P.
+
+    These are *references*, never authority. The F35 original owner must
+    independently verify the exact persisted SHA chain, original SQL CLAIMED,
+    root CI fence, historical Ready event12 and current AF227 D1 readbacks
+    while holding the existing original kernel flock before reserving N.
+    """
+
+    operation: str
+    ready_observed_event12_sha256: str
+    hold_event14_sha256: str
+    reconciled_event15_sha256: str
+    original_sql_claim_sha256: str
+    original_ci_hold_sha256: str
+    native_ready_receipt_sha256: str
+    native_normal_receipt_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedNormalNPlan:
+    """Read-only fifth-P recovery shape, disjoint from NormalPolicyPhasePlan.
+
+    Never convert event14 HOLD or event15 RECONCILED into P OBSERVED.
+    Merely possessing a value of this type cannot invoke the phase executor.
+    """
+
+    profile: NormalPolicyProfile
+    ready_request: Request
+    ready_outcome: Outcome
+    ready_receipt_digest: str
+    predecessor: RetainedPReconciliation
+    published: PolicySample
+
+
+def retained_normal_n_predecessor_matches(
+    binding: Binding, request: Request, plan: object,
+) -> bool:
+    """Compare exact retained-P preimage WITHOUT granting N or sealing a host.
+
+    F35 must supply and authenticate all event references from its original
+    append-only journal, own claimed SQL and CI exclusions. AF227 must supply
+    genuine current Native Normal+Ready receipts and loaded process identity.
+    This pure validator cannot replace the original JIT effect authority.
+    """
+    if not (
+        type(plan) is RetainedNormalNPlan
+        and _normal_policy_profile(binding, plan.profile)
+        and binding.listener_required is True
+        and plan.profile.normal_force_restart_empty is True
+        and type(request) is Request
+        and _valid_request(binding, request)
+        and request.phase is Phase.CONFIRM_NORMAL_POLICY
+        and request.retired == binding.original_generation
+        and type(plan.predecessor) is RetainedPReconciliation
+        and type(plan.ready_request) is Request
+        and _valid_request(binding, plan.ready_request)
+        and plan.ready_request.phase is Phase.START_READY_CANDIDATE
+        and request.lineage == plan.ready_request.lineage
+        and type(plan.ready_outcome) is Outcome
+        and plan.ready_outcome.state == "OBSERVED"
+        and plan.ready_outcome.reason == "phase-postcondition-proved"
+        and plan.ready_outcome.attempted is True
+        and _active(binding, plan.ready_outcome.after, binding.promotion.ready)
+        and _af227_role_receipt_is_distinct(
+            binding, plan.profile, plan.ready_receipt_digest,
+        )
+        and _policy_sample(plan.published)
+    ):
+        return False
+    p = plan.predecessor
+    receipt_values = (
+        p.ready_observed_event12_sha256,
+        p.hold_event14_sha256,
+        p.reconciled_event15_sha256,
+        p.original_sql_claim_sha256,
+        p.original_ci_hold_sha256,
+        p.native_ready_receipt_sha256,
+        p.native_normal_receipt_sha256,
+    )
+    if not (
+        p.operation == binding.operation
+        and all(_digest(value) for value in receipt_values)
+        and len(set(receipt_values)) == len(receipt_values)
+        and p.ready_observed_event12_sha256 == plan.ready_receipt_digest
+        and p.native_ready_receipt_sha256 == binding.promotion.receipt_digest
+        and p.native_normal_receipt_sha256 == plan.profile.custody_receipt_digest
+        and plan.ready_outcome.after.generation == request.expected_before.generation
+        and plan.ready_outcome.after.need_daemon_reload is False
+        and plan.published.observation == request.expected_before
+        and plan.published.effective_restart == "no"
+        and plan.published.force_restart_empty is True
+        and plan.published.policy_digest == plan.profile.maintenance_policy_digest
+    ):
+        return False
+    expected = replace(
+        plan.ready_outcome.after,
+        selector_digest=plan.profile.release.selector_digest,
+        custody=CustodyProof(CustodyState.CANDIDATE, plan.profile.custody_receipt_digest),
+        need_daemon_reload=True,
+    )
+    return plan.published.observation == expected
+
+
+def retained_normal_n_confirmation_matches(
+    binding: Binding, request: Request, plan: object, confirmation: object,
+) -> bool:
+    """Compare post-N policy only; never authorize reload or SQL ACK."""
+    if not (
+        retained_normal_n_predecessor_matches(binding, request, plan)
+        and type(confirmation) is NormalConfirmationEvidence
+        and _binding(confirmation.binding)
+        and _digest(confirmation.prior_publication_receipt_digest)
+        and all(_policy_sample(sample) for sample in (
+            confirmation.before, confirmation.confirmed, confirmation.readback,
+        ))
+        and confirmation.binding == binding
+        and confirmation.prior_publication_receipt_digest
+        == plan.predecessor.reconciled_event15_sha256
+        and confirmation.before == plan.published
+    ):
+        return False
+    ready_policy = replace(
+        plan.published, observation=plan.ready_outcome.after,
+    )
+    return normal_policy_evidence_matches(
+        binding, plan.profile, plan.ready_receipt_digest,
+        plan.ready_request, plan.ready_outcome,
+        NormalPolicyEvidence(
+            binding, plan.ready_receipt_digest, ready_policy,
+            confirmation.confirmed, confirmation.readback,
+        ),
+    )
+
+
 def _normal_phase_plan_valid(
     binding: Binding, request: Request, plan: object,
 ) -> bool:

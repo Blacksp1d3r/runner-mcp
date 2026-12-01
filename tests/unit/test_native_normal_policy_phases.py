@@ -23,10 +23,15 @@ from test_normal_policy_evidence import (
 
 from runner_mcp.bounded_maintenance_executor import (
     BoundedMaintenanceExecutor,
+    NormalConfirmationEvidence,
     NormalPolicyPhasePlan,
     Outcome,
     Phase,
     Request,
+    RetainedNormalNPlan,
+    RetainedPReconciliation,
+    retained_normal_n_confirmation_matches,
+    retained_normal_n_predecessor_matches,
 )
 
 P_REQUEST = Request(
@@ -238,3 +243,105 @@ def test_replayed_fabric_callback_never_performs_two_publications():
     result = run(host, gate, P_REQUEST, P_PLAN)
     assert result.state == "HOLD" and result.attempted
     assert host.calls == ["publish-normal"]
+
+
+# Fifth *historical* P-HOLD is NOT the ordinary P OBSERVED path.
+# Values here are synthetic consistency fixtures; F35 must authenticate the
+# actual 14/15-event journal, SQL claim, root CI hold and AF227 source itself.
+RET_P = RetainedPReconciliation(
+    operation=BINDING.operation,
+    ready_observed_event12_sha256=PRIOR,
+    hold_event14_sha256="0" * 64,
+    reconciled_event15_sha256="f" * 64,
+    original_sql_claim_sha256="b" * 64,
+    original_ci_hold_sha256="c" * 64,
+    native_ready_receipt_sha256=BINDING.promotion.receipt_digest,
+    native_normal_receipt_sha256=PROFILE.custody_receipt_digest,
+)
+RET_N = RetainedNormalNPlan(
+    PROFILE, READY_REQUEST, OUTCOME, PRIOR, RET_P, P_SAMPLE,
+)
+RET_CONFIRMATION = NormalConfirmationEvidence(
+    BINDING, RET_P.reconciled_event15_sha256, P_SAMPLE, AFTER, AFTER,
+)
+
+
+def test_fifth_retained_p_reconciliation_is_distinct_from_observed_publication():
+    assert retained_normal_n_predecessor_matches(BINDING, N_REQUEST, RET_N)
+    assert retained_normal_n_confirmation_matches(
+        BINDING, N_REQUEST, RET_N, RET_CONFIRMATION,
+    )
+    # A mere typed source value MUST NOT activate the old P-observed executor.
+    host, authority = NativeHost(P_SAMPLE), OnceAuthority()
+    result = run(host, authority, N_REQUEST, RET_N)
+    assert result.state == "BLOCKED" and not result.attempted
+    assert host.calls == [] and authority.calls == []
+
+
+@pytest.mark.parametrize("field,value", [
+    ("operation", "other-operation"),
+    ("ready_observed_event12_sha256", "9" * 64),
+    ("hold_event14_sha256", "invalid"),
+    ("reconciled_event15_sha256", "0" * 64),
+    ("original_sql_claim_sha256", "invalid"),
+    ("original_ci_hold_sha256", False),
+    ("native_ready_receipt_sha256", PROFILE.custody_receipt_digest),
+    ("native_normal_receipt_sha256", BINDING.promotion.receipt_digest),
+])
+def test_retained_fifth_proof_chain_value_drift_refused(field, value):
+    plan = replace(RET_N, predecessor=replace(RET_P, **{field: value}))
+    assert not retained_normal_n_predecessor_matches(BINDING, N_REQUEST, plan)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("profile", replace(PROFILE, normal_force_restart_empty=False)),
+    ("ready_receipt_digest", "9" * 64),
+    ("ready_outcome", Outcome("HOLD", "fifth-P", True)),
+    ("ready_outcome", replace(OUTCOME, after=None)),
+    ("published", replace(P_SAMPLE, effective_restart="on-failure")),
+    ("published", replace(P_SAMPLE, force_restart_empty=False)),
+    ("published", replace(P_SAMPLE, policy_digest=PROFILE.normal_policy_digest)),
+    ("published", replace(P_SAMPLE, observation=replace(
+        P_SAMPLE.observation, need_daemon_reload=False,
+    ))),
+    ("published", replace(P_SAMPLE, observation=replace(
+        P_SAMPLE.observation, generation=OLD,
+    ))),
+])
+def test_retained_fifth_preimage_and_readiness_drift_refused(field, value):
+    plan = replace(RET_N, **{field: value})
+    assert not retained_normal_n_predecessor_matches(BINDING, N_REQUEST, plan)
+
+
+def test_retained_fifth_wrong_role_and_post_n_or_missing_owner_are_refused():
+    for phase in (Phase.START_READY_CANDIDATE, Phase.PUBLISH_NORMAL_POLICY):
+        wrong = replace(N_REQUEST, phase=phase)
+        assert not retained_normal_n_predecessor_matches(BINDING, wrong, RET_N)
+    assert not retained_normal_n_predecessor_matches(
+        BINDING, replace(N_REQUEST, expected_before=AFTER.observation), RET_N,
+    )
+    assert not retained_normal_n_predecessor_matches(BINDING, N_REQUEST, None)
+    assert not retained_normal_n_predecessor_matches(
+        BINDING, N_REQUEST, replace(RET_N, predecessor=None),
+    )
+
+
+@pytest.mark.parametrize("field,value", [
+    ("prior_publication_receipt_digest", PRIOR),
+    ("prior_publication_receipt_digest", False),
+    ("before", BEFORE),
+    ("before", object()),
+    ("confirmed", object()),
+    ("readback", object()),
+    ("confirmed", P_SAMPLE),
+    ("readback", P_SAMPLE),
+    ("confirmed", replace(AFTER, restart_count=AFTER.restart_count + 1)),
+    ("readback", replace(AFTER, observation=replace(
+        AFTER.observation, pending_jobs=1,
+    ))),
+])
+def test_retained_fifth_n_confirmation_drift_refused(field, value):
+    confirmation = replace(RET_CONFIRMATION, **{field: value})
+    assert not retained_normal_n_confirmation_matches(
+        BINDING, N_REQUEST, RET_N, confirmation,
+    )

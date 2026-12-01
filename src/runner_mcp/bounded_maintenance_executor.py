@@ -760,6 +760,11 @@ def retained_normal_n_confirmation_matches(
     if not (
         retained_normal_n_predecessor_matches(binding, request, plan)
         and type(confirmation) is NormalConfirmationEvidence
+        and _binding(confirmation.binding)
+        and _digest(confirmation.prior_publication_receipt_digest)
+        and all(_policy_sample(sample) for sample in (
+            confirmation.before, confirmation.confirmed, confirmation.readback,
+        ))
         and confirmation.binding == binding
         and confirmation.prior_publication_receipt_digest
         == plan.predecessor.reconciled_event15_sha256

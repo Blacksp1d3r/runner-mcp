@@ -754,6 +754,13 @@ class AF227OwnerFixedHost(FixedHost):
         actual = self._loaded.inspect_loaded(
             manager.generation, published_normal_pending_reload=True,
         )
+        if (
+            type(actual) is not AF227LoadedOwnerObservation
+            or actual.generation != manager.generation
+            or actual.artifact_digest != profile.release.artifact_digest
+            or actual.readiness != "ready"
+        ):
+            raise NativeManagerUnproved("D1 P-pending Ready loaded code unproved")
         # Independent post-loaded-readback stability is mandatory: the AF227
         # owner reader already double-checks its process/header/RECORD proof.
         if self._manager.observe() != manager or self._disk() != disk:

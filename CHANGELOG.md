@@ -1,3 +1,24 @@
+## 0.1.231 — #341 retained fifth P-HOLD typed N review contract (SOURCE ONLY)
+
+- Introduce separate immutable `RetainedPReconciliation` and
+  `RetainedNormalNPlan` **review-only** types for the authentic original
+  F35 fifth event14 P-HOLD and subsequent appended event15 RECONCILED.
+  Neither event is a fabricated P OBSERVED outcome; ordinary
+  `NormalPolicyPhasePlan` and the existing phase executor are unchanged.
+- Compare historical Ready event12, original SQL/CI/HOLD bindings, AF227
+  Ready/Normal native receipts, unchanged loaded process generation,
+  exact pending-N maintenance policy, Normal disk selector/custody and
+  strict post-N policy/readback. These typed values are NEVER execution
+  permits; the original F35 owner must authenticate actual journal,
+  held kernel lock, SQL CLAIMED, CI exclusions and genuine AF227 readers.
+- Add fail-closed synthetic negative tests; even a fully matching
+  retained source plan cannot be passed through the old P-observed
+  executable path. No N callback, P retry, SQL/ACK, service mutation,
+  sidecar installation, runner unlock or live runtime change.
+- Next dependency: original F35 must supply authenticated one-shot N
+  reservation/JIT authority and retained owner-native host rebinding
+  before #341 can add a separate **effectful** N entry point.
+
 ## 0.1.230 — #341 strict AF227 Normal P pending-reload witness (SOURCE ONLY)
 
 - Integrate AF227's explicit loaded-D1 `published_normal_pending_reload=True`

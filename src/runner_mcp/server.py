@@ -2729,6 +2729,29 @@ def build_mcp(
         _audit_fabric("fabric_get_facts", "fabric:fact", "observed")
         return result
 
+    def fabric_get_fleet_versions() -> dict:
+        """Read only cached versions of the Fabric owner's canonical fleet.
+
+        No host, route, command, credential or update parameter is accepted.
+        Old Fabric peers explicitly return unknown without any host probe.
+        """
+        try:
+            result = _require_fabric_bridge().get_fleet_versions()
+        except FabricBridgeError:
+            _audit_fabric("fabric_get_fleet_versions", "fabric:fleet", "unavailable")
+            return {
+                "schema_version": "runner.fabric/bound-fleet-version-view/v1",
+                "state": "unknown",
+                "reason_code": "fabric_versions_unavailable",
+                "services": [],
+                "mutation_permitted": False,
+            }
+        _audit_fabric(
+            "fabric_get_fleet_versions", "fabric:fleet",
+            str(result.get("state", "unknown")),
+        )
+        return result
+
     def fabric_run_work_unit(
         work_unit_id: str,
         project_id: str,
@@ -2809,6 +2832,7 @@ def build_mcp(
         mcp.tool()(fabric_worker_qualification_activate)
         mcp.tool()(fabric_operational_snapshot)
         mcp.tool()(fabric_get_facts)
+        mcp.tool()(fabric_get_fleet_versions)
         mcp.tool()(fabric_run_work_unit)
         mcp.tool()(fabric_get_work_unit)
         mcp.tool()(fabric_cancel_work_unit)

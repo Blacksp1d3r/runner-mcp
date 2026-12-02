@@ -22,6 +22,9 @@ def inspect(target: Path) -> dict[str, str] | None:
         if marker.is_symlink():
             return None
         if not marker.is_file():
+            # A nested Git worktree is a separate project, not its parent's identity.
+            if (folder / ".git").exists():
+                return None
             continue
         try:
             if marker.stat().st_size > 4096:
@@ -42,6 +45,8 @@ def inspect(target: Path) -> dict[str, str] | None:
             if fields["repository"].casefold() != (
                 "blacksp1d3r/" + fields["project"].replace("!", "")
             ).casefold():
+                return None
+            if fields["owner"].casefold() != fields["repository"].split("/", 1)[0].casefold():
                 return None
             return {"root": str(folder), **fields}
         except (OSError, UnicodeError):

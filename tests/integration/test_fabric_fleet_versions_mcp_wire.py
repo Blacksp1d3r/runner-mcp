@@ -1,3 +1,4 @@
+# KOP | Eigenaar: Blacksp1d3r | Project: runner-mcp | Programma: F30 #924 | Aangemaakt in versie: 0.1.233 | Datum: 2026-12-02 | Doel: bounded Fabric fleet status regressies.
 """F30 #924: real authenticated MCP wire for the optional Fabric fleet view.
 
 Only synthetic localhost bridge providers are installed in-process. No

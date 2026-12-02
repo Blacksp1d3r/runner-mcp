@@ -74,3 +74,34 @@ def test_refuses_symlink_marker() -> None:
         marker(elsewhere)
         (root / "PROJECT_IDENTITY").symlink_to(elsewhere / "PROJECT_IDENTITY")
         assert MODULE.inspect(root) is None
+
+
+def test_refuses_owner_conflicting_with_repository_owner() -> None:
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        marker(root)
+        file = root / "PROJECT_IDENTITY"
+        file.write_text(
+            file.read_text(encoding="utf-8").replace(
+                "owner=Blacksp1d3r", "owner=Impersonator"
+            ),
+            encoding="utf-8",
+        )
+        assert MODULE.inspect(root) is None
+
+
+def test_nested_git_repository_does_not_inherit_parent_identity() -> None:
+    with TemporaryDirectory() as temp:
+        outer = Path(temp)
+        marker(outer)
+        nested = outer / "nested-project"
+        nested.mkdir()
+        (nested / ".git").mkdir()
+        child = nested / "src"
+        child.mkdir()
+        assert MODULE.inspect(child) is None
+        marker(nested, "Hive")
+        result = MODULE.inspect(child)
+        assert result is not None
+        assert result["project"] == "Hive"
+        assert result["root"] == str(nested)

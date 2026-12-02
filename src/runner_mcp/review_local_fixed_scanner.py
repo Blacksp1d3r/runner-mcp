@@ -16,7 +16,7 @@ the review request. A successful read is advisory and never a durable ACK.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .host_tool_admission import (
@@ -74,6 +74,7 @@ class OriginalReviewSelection:
     source_sha256: str
     change_reference: str
     evidence_reference: str
+    author_model: str
     reviewer_session: str
     review_route: str
 
@@ -93,6 +94,7 @@ class OriginalReviewSelection:
             or self.owner_generation <= 0
             or type(self.expires_at_epoch) is not int
             or self.expires_at_epoch <= 0
+            or type(self.repository) is not str
             or self.repository not in _REPOSITORIES
             or type(self.pr_number) is not int
             or not 1 <= self.pr_number <= 99_999_999
@@ -107,6 +109,9 @@ class OriginalReviewSelection:
                 type(value) is not str or _REF.fullmatch(value) is None
                 for value in (self.change_reference, self.evidence_reference)
             )
+            or type(self.author_model) is not str
+            or self.author_model not in _MODELS
+            or type(self.review_route) is not str
             or self.review_route not in _ROUTES
         ):
             raise FixedScannerReviewError("original_review_selection_invalid")
@@ -172,7 +177,7 @@ def observe_qualified_quick_review(
     if (
         request["reviewer_kind"] != "deterministic-scanner"
         or request["reviewer_model"] != "none"
-        or request["author_model"] not in _MODELS
+        or request["author_model"] != original.author_model
         or any(
             request[field] != bound
             for field, bound in (
@@ -234,10 +239,15 @@ def observe_qualified_quick_review(
     if (
         type(normalized) is not dict
         or set(normalized) != _ADVISORY_FIELDS
+        or type(normalized["role"]) is not str
         or normalized["role"] != "quick_local"
+        or type(normalized["state"]) is not str
         or normalized["state"] not in {"FINDINGS_PRESENT", "CLEAN_ADVISORY"}
+        or type(normalized["head_sha"]) is not str
         or normalized["head_sha"] != original.head_sha
+        or type(normalized["source_sha256"]) is not str
         or normalized["source_sha256"] != original.source_sha256
+        or type(normalized["review_route"]) is not str
         or normalized["review_route"] != original.review_route
         or type(normalized["finding_count"]) is not int
         or not 0 <= normalized["finding_count"] <= 96

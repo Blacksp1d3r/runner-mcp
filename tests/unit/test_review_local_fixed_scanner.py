@@ -34,6 +34,7 @@ def selected() -> OriginalReviewSelection:
         source_sha256="e" * 64,
         change_reference="change:123",
         evidence_reference="evidence:123",
+        author_model="claude",
         reviewer_session="scanner-session:one",
         review_route="INDEPENDENT_REVIEW_REQUIRED",
     )
@@ -49,7 +50,7 @@ def request(scope: OriginalReviewSelection) -> dict[str, str]:
         "change_reference": scope.change_reference,
         "evidence_reference": scope.evidence_reference,
         "source_sha256": scope.source_sha256,
-        "author_model": "claude",
+        "author_model": scope.author_model,
         "reviewer_model": "none",
         "reviewer_session": scope.reviewer_session,
         "review_route": scope.review_route,
@@ -174,7 +175,6 @@ def test_bad_request_is_denied_before_reader(field, value):
     )
     assert result["state"] == "blocked"
     assert result["reported"] is False
-    assert result["advisory"] if False else True  # Never read unavailable key.
     assert "advisory" not in result
     assert calls == []
 
@@ -207,16 +207,13 @@ def test_original_request_and_expiring_lease_gate_before_reader(changes):
     {"host_policy": None},
     {"host_policy": policy(expiry=1_100)},
     {"registered_tool_names": frozenset({"run_work_unit"})},
-    {"registered_tool_names": frozenset({"review_local", "unknown"})},
+    {"registered_tool_names": frozenset({"review_local", "bad-name!"})},
 ])
 def test_unqualified_host_or_missing_capability_never_reads(changes):
     calls = []
     result = run(read_existing_report=lambda _: calls.append(1), **changes)
     assert result["state"] == "blocked"
-    if "registered_tool_names" in changes and "unknown" in changes["registered_tool_names"]:
-        assert result["reason_code"] == "review_host_unqualified" or result["state"] == "blocked"
-    else:
-        assert result["reason_code"] == "review_host_unqualified"
+    assert result["reason_code"] == "review_host_unqualified"
     assert calls == []
 
 
@@ -262,6 +259,7 @@ def test_reader_exception_is_sanitized_and_does_not_leak_private_details():
     {"owner_generation": True},
     {"fingerprint": "bad"},
     {"reviewer_session": "../bad"},
+    {"author_model": "none"},
     {"review_route": "APPROVED"},
 ])
 def test_untrusted_or_invalid_original_selection_has_no_authority(changes):

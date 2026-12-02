@@ -1009,6 +1009,14 @@ def _valid_request(binding: Binding, request: object) -> bool:
     )
 
 
+def _normal_reload_and_samples(
+    host: FixedHost, mutate: Callable[[Callable[[], None]], None],
+) -> tuple[PolicySample, PolicySample]:
+    """The ONE existing native N manager-reload operation, with two readbacks."""
+    mutate(host.reload_manager)
+    return host.observe_policy(), host.observe_policy()
+
+
 class BoundedMaintenanceExecutor:
     """One owner-bound phase at a time; no automatic restart or recovery."""
 
@@ -1026,6 +1034,107 @@ class BoundedMaintenanceExecutor:
         self._host = host
         self._authority = authority
         self._normal_plan = normal_plan
+
+    @staticmethod
+    def execute_retained_original_n_once(
+        *, host: FixedHost, request: object,
+    ) -> Outcome:
+        """Re-admit ONLY the original fifth P-HOLD to the EXISTING N effect.
+
+        F35 rechecks original journal event12/14/15, SQL CLAIMED, CI HOLD,
+        live Native Normal and owner flock; it fsyncs event16 BEFORE invoking
+        this callback and owns event17 on success/uncertainty. There is no
+        fabricated old Held PID, synthetic P-observed or second systemd API.
+        """
+        from .f35_af227_native_fixedhost import (
+            AF227RetainedNormalFixedHost,
+            RetainedNativeNRequest,
+        )
+
+        if (
+            type(host) is not AF227RetainedNormalFixedHost
+            or type(request) is not RetainedNativeNRequest
+            or request.binding != host._binding
+            or request.phase is not Phase.CONFIRM_NORMAL_POLICY
+            or host._f35._owner.host is not host
+        ):
+            return Outcome("BLOCKED", "retained-original-native-binding-unavailable")
+        profile = host._normal_profile
+        if (
+            type(profile) is not NormalPolicyProfile
+            or host._normal_profile_sealed is not True
+            or host._f35.retained_original_n_predecessor_readonly()
+            != host._retained_predecessor
+        ):
+            return Outcome("BLOCKED", "retained-original-authenticated-p-unavailable")
+        try:
+            before, again = host.observe_policy(), host.observe_policy()
+            observed = before.observation
+            if (
+                before != again or observed != request.expected_before
+                or observed.state != "active" or observed.readiness != "ready"
+                or observed.listener != "owned" or observed.cgroup_empty is not False
+                or observed.unit_loaded is not True or observed.pending_jobs != 0
+                or observed.need_daemon_reload is not True
+                or observed.selector_digest != profile.release.selector_digest
+                or observed.artifact_digest != profile.release.artifact_digest
+                or observed.custody != CustodyProof(
+                    CustodyState.CANDIDATE, profile.custody_receipt_digest,
+                )
+                or before.effective_restart != "no"
+                or before.force_restart_empty is not True
+                or before.policy_digest != profile.maintenance_policy_digest
+                or observed.generation is None
+                or (
+                    observed.generation.boot, observed.generation.pid,
+                    observed.generation.start_ticks,
+                ) != host._retained_predecessor.live_generation
+            ):
+                return Outcome("BLOCKED", "retained-original-p-native-preimage-unproved")
+        except Exception:  # noqa: BLE001 - fail closed on native readback error
+            return Outcome("BLOCKED", "retained-original-p-readback-unavailable")
+
+        invoked, attempted = False, False
+        lock = Lock()
+
+        def guarded(guard: PhaseGuard) -> Outcome:
+            nonlocal invoked, attempted
+            with lock:
+                if invoked:
+                    return Outcome("HOLD", "retained-original-n-callback-replay", attempted)
+                invoked = True
+
+            def check_guard() -> None:
+                if guard.revalidate(request) is not None:
+                    raise RuntimeError("original F35 retained N guard rejected")
+
+            def mutate(operation: Callable[[], None]) -> None:
+                nonlocal attempted
+                check_guard()
+                attempted = True
+                operation()
+
+            check_guard()
+            if host.observe_policy() != before or host.observe_policy() != before:
+                return Outcome("BLOCKED", "retained-original-n-jit-preimage-drift")
+            confirmed, readback = _normal_reload_and_samples(host, mutate)
+            after = confirmed.observation
+            # The SAME loaded D1 process must remain. Only effective systemd
+            # Restart changes after manager reload; it must never start/stop.
+            if (
+                confirmed != readback or confirmed.restart_count != before.restart_count
+                or after != replace(observed, need_daemon_reload=False)
+                or confirmed.effective_restart != "on-failure"
+                or confirmed.force_restart_empty is not True
+                or confirmed.policy_digest != profile.normal_policy_digest
+            ):
+                return Outcome("HOLD", "retained-original-n-postcondition-unproved", attempted)
+            check_guard()
+            return Outcome("OBSERVED", "phase-postcondition-proved", True, after)
+
+        return host.executor_authority().execute_retained_original_n_once(
+            request, guarded,
+        )
 
     def _execute_normal_phase(
         self, request: Request, before: Observation,
@@ -1084,9 +1193,7 @@ class BoundedMaintenanceExecutor:
             # infer it from the already-published Normal selector.
             if before_policy != plan.publication.published:
                 return Outcome("BLOCKED", "normal-policy-publication-unproved")
-            mutate(self._host.reload_manager)
-            confirmed = self._host.observe_policy()
-            readback = self._host.observe_policy()
+            confirmed, readback = _normal_reload_and_samples(self._host, mutate)
             verified = af227_normal_policy_evidence_matches(
                 binding, plan.profile, plan.ready_receipt_digest,
                 plan.ready_request, plan.ready_outcome,

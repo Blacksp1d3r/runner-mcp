@@ -1,3 +1,22 @@
+## 0.1.232 — #341 original F35 retained Normal Native N admission (SOURCE ONLY)
+
+- Rebind the existing original F35 owner to genuinely current AF227 D1
+  Normal-on-disk, sealed Ready/Normal native receipts, unchanged loaded
+  D1 process and policy, after F35's exact original event15 reconciliation.
+  Re-attest original F35 same-flock journal, SQL CLAIMED and CI hold before
+  and after binding. Do not invent historical Held PID or fabricate P OBSERVED.
+- Add a narrowly typed retained-only FixedHost with exact original F35
+  event16 JIT effect guard. Route one N manager-reload operation through the
+  existing BoundedMaintenanceExecutor normal reload helper and verify
+  the same process, policy and double Native readback. The ordinary P/N/C3
+  paths and normal phase authority remain unchanged.
+- Test synthetic once-only callback success, replay, preimage/owner drift,
+  false N policy, denied JIT, and direct-effect refusal. This release's
+  source is NOT a physical original F35 event15/16/17, SQL terminal/ACK,
+  sidecar installation, original Runner-MCP upgrade or CI unmask. AF227
+  opt-in source qualification and original UID1001 recovery gates remain
+  separate original-owner prerequisites.
+
 ## 0.1.231 — #341 retained fifth P-HOLD typed N review contract (SOURCE ONLY)
 
 - Introduce separate immutable `RetainedPReconciliation` and

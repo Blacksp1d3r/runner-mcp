@@ -198,7 +198,20 @@ def check(base: str | None) -> int:
         objects = ((p, git(root, "show", f"HEAD:{p}")) for p in paths if allowed(p))
     else:
         objects = ((p, git(root, "show", ":" + p)) for p in new_index_paths(root) if allowed(p))
-    failures = [(p, reason) for p, source in objects if (reason := validate(p, source))]
+    owner, project = owner_for_root(root)
+    failures: list[tuple[str, str]] = []
+    for path, source in objects:
+        reason = validate(path, source)
+        if reason is None:
+            comment = first_comment(path, source)
+            if comment:
+                for key, expected in (("Eigenaar", owner), ("Project", project)):
+                    match = re.search(r"(?:^|\|)\s*" + key + r":\s*([^|]*)", comment)
+                    if match is None or match.group(1).strip() != expected:
+                        reason = f"{key} wijkt af van PROJECT_IDENTITY"
+                        break
+        if reason:
+            failures.append((path, reason))
     for path, reason in sorted(failures):
         print(f"KOP {path}: {reason}")
     if failures:

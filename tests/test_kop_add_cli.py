@@ -207,6 +207,35 @@ class KOPTest(unittest.TestCase):
                          "# SPDX-License-Identifier: MIT")
         self.assertTrue(block.read_text(encoding="utf-8").startswith("/* SPDX"))
 
+    def test_check_refuses_forged_header_identity(self) -> None:
+        for index, (owner, project) in enumerate((
+            ("AnotherOwner", "Runner-MCP"),
+            ("Blacksp1d3r", "OtherProject"),
+        )):
+            name = f"forged{index}.py"
+            header = (
+                f"# KOP | Eigenaar: {owner} | Project: {project} | "
+                "Programma: probe | Aangemaakt in versie: 0.1.232 | "
+                "Datum: 2026-12-02 | Doel: Tests verwerken\n"
+            )
+            self.new_file(name, header + "print(1)\n")
+            result = self.run_kop("check")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("PROJECT_IDENTITY", result.stdout)
+
+    def test_check_base_refuses_forged_identity(self) -> None:
+        baseline = self.git("rev-parse", "HEAD").stdout.strip()
+        source = (
+            "# KOP | Eigenaar: Forged | Project: Runner-MCP | Programma: probe | "
+            "Aangemaakt in versie: 0.1.232 | Datum: 2026-12-02 | "
+            "Doel: Tests verwerken\nprint(1)\n"
+        )
+        self.new_file("forged.py", source)
+        self.git("commit", "-qm", "test forged identity")
+        result = self.run_kop("check", "--base", baseline)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PROJECT_IDENTITY", result.stdout)
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

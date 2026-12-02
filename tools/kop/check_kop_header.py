@@ -6,6 +6,7 @@ import argparse
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 COMMENTS = {
@@ -20,7 +21,7 @@ SKIP_DIRS = frozenset({
     "archives", "archive", "snapshots", "fixtures",
 })
 REQUIRED = ("Eigenaar:", "Project:", "Programma:", "Aangemaakt in versie:", "Datum:", "Doel:")
-DATE_RE = re.compile(r"\bDatum:\s*\d{4}-\d{2}-\d{2}(?:\b|\s|\|)")
+DATE_RE = re.compile(r"\bDatum:\s*(\d{4}-\d{2}-\d{2})(?:\b|\s|\|)")
 ENCODING_RE = re.compile(r"^#.*coding[:=]\s*[-\w.]+")
 
 
@@ -64,11 +65,16 @@ def validate(path: str, source: bytes) -> str | None:
     if not line.startswith(prefix):
         return "KOP ontbreekt op eerste toegelaten commentaarregel"
     for field in REQUIRED:
-        found = re.search(re.escape(field) + r"\s*([^|]+)", line)
-        if not found or found.group(1).strip() in ("", "?", "TODO", "<...>"):
-            return "ongeldig of ontbrekend veld " + field
-    if DATE_RE.search(line) is None:
+        found = re.findall(r"(?:^|\|)\s*" + re.escape(field) + r"\s*([^|]+)", line)
+        if len(found) != 1 or found[0].strip() in ("", "?", "TODO", "<...>"):
+            return "ongeldig, dubbel of ontbrekend veld " + field
+    match = DATE_RE.search(line)
+    if match is None:
         return "Datum mist ISO-formaat YYYY-MM-DD"
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return "Datum is geen bestaande kalenderdatum"
     return None
 
 

@@ -282,6 +282,28 @@ class KOPTest(unittest.TestCase):
         result = self.run_kop("check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_existing_readonly_document_checker_is_preserved(self) -> None:
+        content = (
+            "---\ntitle: demo\n---\n"
+            "<!-- KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | "
+            "Programma: docs | Aangemaakt in versie: 0.1.232 | "
+            "Datum: 2026-12-02 | Doel: Tests verwerken -->\n"
+        )
+        self.new_file("valid.md", content)
+        checker = TOOL.with_name("check_kop_header.py")
+        def readonly() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, str(checker), "--staged", "--strict"],
+                cwd=self.root, capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(readonly().returncode, 0)
+        self.new_file("invalid.md", "No header\n")
+        self.new_file("invalid.yaml", "a: 1\n")
+        self.new_file("invalid.toml", "a = 1\n")
+        self.assertEqual(readonly().returncode, 1)
+        self.assertEqual(self.run_kop("check").returncode, 0)
+        self.assertEqual((self.root / "valid.md").read_text(encoding="utf-8"), content)
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

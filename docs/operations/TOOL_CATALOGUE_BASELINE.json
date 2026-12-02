@@ -1,7 +1,7 @@
 {
   "schemaVersion": "runner-mcp/tool-catalogue-baseline/v1",
   "sourceFile": "src/runner_mcp/server.py",
-  "minimumToolCount": 109,
+  "minimumToolCount": 110,
   "tools": [
     "apply_migrations",
     "approval_status",
@@ -45,6 +45,7 @@
     "fabric_external_target_inspect",
     "fabric_external_target_preflight",
     "fabric_get_facts",
+    "fabric_get_fleet_versions",
     "fabric_get_work_unit",
     "fabric_host_inspect",
     "fabric_local_bundle_stage",

@@ -37,6 +37,7 @@ _FABRIC_TOOLS = frozenset(
         "external_target_inspect",
         "operational_snapshot",
         "get_facts",
+        "get_fleet_versions",
         "synthetic_probe_status",
         "a6_update_qualification_prepare",
         "a6_update_qualification_finalize",
@@ -69,6 +70,9 @@ _FLEET_STATES = frozenset({
 _FLEET_ASSET = re.compile(r"^AF-(?:HOST|VM|CTR)-[0-9]{4}$")
 _FLEET_SERVICE = re.compile(r"^AF-SVC-[0-9]{4}$")
 _FLEET_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$")
+_FLEET_VERSION = re.compile(r"^[0-9]+[.][0-9]+[.][0-9]+(?:[a-z0-9.+-]{0,40})?$")
+_FLEET_GENERATION = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_FLEET_ROSTER_SCHEMA = "runner.fabric/bound-fleet-version-view/v1"
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9._:-]{0,127}$")
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -391,6 +395,18 @@ class FabricBridgeClient:
         except BridgeExecutionAdapterError as exc:
             raise FabricBridgeError("fleet facts unavailable") from exc
         return _validate_fleet_fact(result, field=field)
+
+    def get_fleet_versions(self) -> dict[str, Any]:
+        """Read only the Fabric-owner-selected roster through the existing peer.
+
+        This capability accepts no host ID, endpoint, path or caller command.
+        Legacy peers without this optional tool remain compatible.
+        """
+        try:
+            result = self._client()._call_tool("get_fleet_versions", {})
+        except BridgeExecutionAdapterError as exc:
+            raise FabricBridgeError("fleet versions unavailable") from exc
+        return _validate_fleet_versions(result)
 
     def synthetic_probe_status(self) -> dict[str, Any]:
         """Return bounded read-only latest synthetic-probe status."""
@@ -1459,6 +1475,102 @@ def _reference(value: object, field: str) -> str:
         raise FabricBridgeError(f"{field} is invalid")
     return value
 
+
+
+def _validate_fleet_versions(value: object) -> dict[str, Any]:
+    """Fail closed on untrusted Fabric fleet facts; never expose arbitrary peer JSON.
+
+    This validates a fixed, already-cached Fabric projection. It is not proof
+    of loaded module bytes, an admission decision or authorization to update.
+    """
+    required = {
+        "schema_version", "state", "reason_code", "services",
+        "mutation_permitted",
+    }
+    if not isinstance(value, dict):
+        raise FabricBridgeError("invalid fleet versions")
+    _exact_keys(value, required, "fleet versions")
+    if (
+        value["schema_version"] != _FLEET_ROSTER_SCHEMA
+        or type(value["state"]) is not str
+        or value["state"] not in {"observed", "partial", "unknown"}
+        or type(value["reason_code"]) is not str
+        or value["reason_code"] not in {
+            "cached_observations_only", "canonical_roster_changed",
+        }
+        or value["mutation_permitted"] is not False
+        or type(value["services"]) is not list
+        or len(value["services"]) > 64
+    ):
+        raise FabricBridgeError("invalid fleet versions")
+
+    rows: list[dict[str, object]] = []
+    observed = 0
+    previous_service = ""
+    for item in value["services"]:
+        if not isinstance(item, dict):
+            raise FabricBridgeError("invalid fleet version row")
+        _exact_keys(
+            item,
+            {
+                "asset_id", "service_id", "state",
+                "reported_runtime_version", "process_generation",
+            },
+            "fleet version row",
+        )
+        asset, service = item["asset_id"], item["service_id"]
+        state = item["state"]
+        version = item["reported_runtime_version"]
+        generation = item["process_generation"]
+        if (
+            type(asset) is not str
+            or _FLEET_ASSET.fullmatch(asset) is None
+            or type(service) is not str
+            or _FLEET_SERVICE.fullmatch(service) is None
+            or service <= previous_service
+            or type(state) is not str
+            or state not in {"observed", "unknown"}
+        ):
+            raise FabricBridgeError("invalid fleet version row")
+        previous_service = service
+        if state == "observed":
+            if (
+                type(version) is not str
+                or _FLEET_VERSION.fullmatch(version) is None
+                or type(generation) is not str
+                or _FLEET_GENERATION.fullmatch(generation) is None
+            ):
+                raise FabricBridgeError("invalid fleet version row")
+            observed += 1
+        elif version is not None or generation is not None:
+            raise FabricBridgeError("unknown fleet version leaks a value")
+        rows.append({
+            "asset_id": asset,
+            "service_id": service,
+            "state": state,
+            "reported_runtime_version": version,
+            "process_generation": generation,
+        })
+
+    if value["reason_code"] == "canonical_roster_changed":
+        if rows or value["state"] != "unknown":
+            raise FabricBridgeError("invalid changing fleet roster")
+    else:
+        if not rows:
+            raise FabricBridgeError("missing fleet roster")
+        expected = (
+            "observed" if observed == len(rows)
+            else "partial" if observed else "unknown"
+        )
+        if value["state"] != expected:
+            raise FabricBridgeError("inconsistent fleet observation state")
+    return {
+        "schema_version": _FLEET_ROSTER_SCHEMA,
+        "state": value["state"],
+        "reason_code": value["reason_code"],
+        "services": rows,
+        "mutation_permitted": False,
+    }
 
 
 def _validate_fleet_fact(value: object, *, field: str) -> dict[str, Any]:

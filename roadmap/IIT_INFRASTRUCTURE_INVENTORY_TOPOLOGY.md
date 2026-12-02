@@ -1,3 +1,10 @@
+## 2026-12-02 — IIT #431 independent one-AIfordable source/storage pilot
+
+- **Current operator decision:** F34 is stopped and is not IIT's storage authority. The historical F34 private mirror activator and its hard-coded storage location are not a path for IIT storage. IIT #431 owns the independent pilot and storage preparation; AIfordable #428 retains the single canonical infrastructure-topology writer; Runner-Fabric I4 independently owns its existing backup data and restore policy.
+- **Source-only step:** Runner-MCP 0.1.233 makes the former `first_iit_source_only=True` option refuse before host/private I/O and provides a pure one-source AIfordable manifest compatible with the existing managed-repository schema. No second inventory, storage updater, service, registry or scheduler.
+- **Physical preparation remains pending:** verify selected pre-existing SSD is actually visible to the intended host/VM, the existing filesystem, usable free capacity and backup use are known, storage is separately scoped for IIT without touching I4 data, and qualified source/active-process plus rollback evidence exists. No host action, disk online/offline transition, drive attachment, mount, partitioning, chmod/chown, secret binding or Git reconciliation is implied by source tests.
+- **First acceptance when independently qualified:** only the AIfordable repository; preflight count exactly 1; separate authorized reconcile; exact mirror, inventory and restoration readback. Reject unknown/stale host or storage facts and any implicit expansion to eleven repositories.
+
 # IIT — Infrastructure Inventory & Topology (Runner-MCP)
 
 Status: ROADMAP / operatorbesluit 2026-11-22; geen live installatie- of wijzigingsautorisatie.

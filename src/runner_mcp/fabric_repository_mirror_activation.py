@@ -10,6 +10,7 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
 
+from .iit_source_manifest import AIFORDABLE_REPOSITORY
 from .operational_safety import ActionClass, OperatorSafetyGuard
 
 _STORAGE_NAMESPACE = Path("/srv/runner-data/runner-fabric/f34")
@@ -36,7 +37,7 @@ _DESIRED_STATE = {
             "restorePolicy": "source.standard",
         }
         for repository in (
-            "Blacksp1d3r/AIfordable",
+            AIFORDABLE_REPOSITORY,
             "Blacksp1d3r/EnerCue",
             "Blacksp1d3r/Fiscero",
             "Blacksp1d3r/PastEntrance",
@@ -73,9 +74,15 @@ class FabricRepositoryMirrorActivator:
         self.github_token = github_token
 
     def activate(self, *, first_iit_source_only: bool = False) -> dict[str, Any]:
-        self.safety.assert_action_allowed(ActionClass.BACKUP)
         if type(first_iit_source_only) is not bool:
             raise FabricRepositoryMirrorActivationError("mirror-activation-scope-invalid")
+        # IIT is independently owned. The historical F34 namespace is never
+        # an IIT destination, even when present and writable.
+        if first_iit_source_only:
+            raise FabricRepositoryMirrorActivationError(
+                "iit-storage-binding-unqualified"
+            )
+        self.safety.assert_action_allowed(ActionClass.BACKUP)
         _require_private_dir(self.config_dir, require_writable=True)
         _require_private_dir(_INVENTORY_ROOT, require_writable=True)
         _require_private_dir(_MIRROR_ROOT, require_writable=True)
@@ -99,22 +106,9 @@ class FabricRepositoryMirrorActivator:
             for existing in (desired_file, git_config):
                 if existing.exists() or existing.is_symlink():
                     _require_private_file(existing)
-        # The first IIT source trial needs exactly the fixed AIfordable mirror.
-        # The existing default retains all eleven managed repositories.  Never
-        # accept a repository name, path, or scope from the caller.
-        first = [
-            entry for entry in _DESIRED_STATE["repositories"]
-            if entry["repository"] == "Blacksp1d3r/AIfordable"
-        ]
-        if len(first) != 1:
-            raise FabricRepositoryMirrorActivationError(
-                "mirror-activation-scope-invalid"
-            )
-        first_desired_state = {
-            "schemaVersion": _DESIRED_STATE["schemaVersion"],
-            "repositories": first,
-        }
-        desired_state = first_desired_state if first_iit_source_only else _DESIRED_STATE
+        # Preserve the historic F34 default only; IIT uses the separate
+        # no-I/O AIfordable manifest until its independent storage is qualified.
+        desired_state = _DESIRED_STATE
         desired_content = (
             json.dumps(
                 desired_state,

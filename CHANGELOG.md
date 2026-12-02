@@ -1,3 +1,10 @@
+## 0.1.233 — IIT #431 independent AIfordable source candidate, legacy F34 HOLD (SOURCE ONLY)
+
+- Following the operator's F34 stop decision, reject the old `first_iit_source_only=True` activation **before private-file, credential or storage access**. The historical F34-backed legacy default remains untouched, but is no longer an IIT deployment route.
+- Provide a pure, no-I/O fixed one-repository AIfordable candidate in the existing Runner Fabric managed-set schema; no new service, storage writer, controller, registry or runtime dependency.
+- Isolated regressions prove no legacy F34 activation for IIT, unchanged private EnvFile and in-process mapping, one-source candidate serialization, preservation of a preexisting one-source desired file, and sanitized MCP refusal. Retain the prior legacy partial-write rollback tests.
+- This prepares code only: actual standalone IIT SSD capacity, I4 backup separation, qualified storage binding, permitted service path, install/rollback and physical one-source mirror are **NOT** established or authorized. No disk or production operation.
+
 ## 0.1.232 — #341 original F35 retained Normal Native N admission (SOURCE ONLY)
 
 - Rebind the existing original F35 owner to genuinely current AF227 D1

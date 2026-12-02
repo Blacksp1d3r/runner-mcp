@@ -201,15 +201,17 @@ def check(base: str | None) -> int:
     owner, project = owner_for_root(root)
     failures: list[tuple[str, str]] = []
     for path, source in objects:
-        reason = validate(path, source)
-        if reason is None:
-            comment = first_comment(path, source)
-            if comment:
-                for key, expected in (("Eigenaar", owner), ("Project", project)):
-                    match = re.search(r"(?:^|\|)\s*" + key + r":\s*([^|]*)", comment)
-                    if match is None or match.group(1).strip() != expected:
-                        reason = f"{key} wijkt af van PROJECT_IDENTITY"
-                        break
+        comment = first_comment(path, source)
+        reason = (
+            "geen geldig niet-leeg UTF-8-bronbestand"
+            if comment is None else validate(path, source)
+        )
+        if reason is None and comment:
+            for key, expected in (("Eigenaar", owner), ("Project", project)):
+                match = re.search(r"(?:^|\|)\s*" + key + r":\s*([^|]*)", comment)
+                if match is None or match.group(1).strip() != expected:
+                    reason = f"{key} wijkt af van PROJECT_IDENTITY"
+                    break
         if reason:
             failures.append((path, reason))
     for path, reason in sorted(failures):

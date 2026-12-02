@@ -4,6 +4,9 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 from runner_mcp.config import ProjectConfig, ProjectRegistry
+from runner_mcp.fabric_repository_mirror_activation import (
+    FabricRepositoryMirrorActivationError,
+)
 from runner_mcp.server import Settings, create_app
 
 
@@ -95,7 +98,12 @@ def test_repository_mirror_tools_are_zero_argument_and_bounded(
             assert "github_token" in kwargs
 
         def activate(self, *, first_iit_source_only: bool = False):
-            calls.append("activate-iit" if first_iit_source_only else "activate")
+            if first_iit_source_only:
+                calls.append("iit-hold")
+                raise FabricRepositoryMirrorActivationError(
+                    "iit-storage-binding-unqualified"
+                )
+            calls.append("activate")
             return {
                 "schemaVersion": "runner-mcp/fabric-repository-mirror-activation/v1",
                 "activated": True,
@@ -210,7 +218,7 @@ def test_repository_mirror_tools_are_zero_argument_and_bounded(
                 },
             },
         )
-        assert _tool_json(first_iit)["activated"] is True
+        assert _event(first_iit)["result"]["isError"] is True
 
         preflight = client.post(
             "/mcp",
@@ -257,7 +265,7 @@ def test_repository_mirror_tools_are_zero_argument_and_bounded(
         )
         assert _event(rejected)["result"]["isError"] is True
 
-    assert calls == ["readiness", "activate", "activate-iit", "preflight", "reconcile"]
+    assert calls == ["readiness", "activate", "iit-hold", "preflight", "reconcile"]
     audit = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
     assert "fabric_repository_mirrors_activation_readiness" in audit
     assert "fabric_repository_mirrors_activate" in audit

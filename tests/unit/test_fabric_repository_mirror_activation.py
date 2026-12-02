@@ -5,6 +5,11 @@ from pathlib import Path
 import pytest
 
 from runner_mcp import fabric_repository_mirror_activation as subject
+from runner_mcp.iit_source_manifest import (
+    AIFORDABLE_REPOSITORY,
+    first_iit_source_manifest,
+    first_iit_source_manifest_json,
+)
 
 
 class Safety:
@@ -295,7 +300,7 @@ def test_failed_reactivation_restores_original_private_bytes(monkeypatch, tmp_pa
     actor = subject.FabricRepositoryMirrorActivator(
         safety=Safety(), environment={}, config_dir=config_dir, github_token=token,
     )
-    actor.activate(first_iit_source_only=True)
+    actor.activate()
     private_dir = config_dir / "repository-mirrors"
     env_file = config_dir / "runner-mcp.env"
     # Include CRLF preimage to check rollback is byte-exact.
@@ -327,13 +332,13 @@ def test_failed_reactivation_restores_original_private_bytes(monkeypatch, tmp_pa
         subject.FabricRepositoryMirrorActivationError,
         match="synthetic-postwrite-interruption",
     ):
-        refreshed.activate(first_iit_source_only=True)
+        refreshed.activate()
 
     assert all(path.read_bytes() == prior for path, prior in originals.items())
     assert other_token not in (private_dir / "gitconfig").read_text(encoding="utf-8")
     assert new_env == {"PRESERVED": "yes"}
     monkeypatch.setattr(subject, "_merge_private_env", original_merge)
-    assert refreshed.activate(first_iit_source_only=True)["activated"] is True
+    assert refreshed.activate()["activated"] is True
 
 
 def test_hard_interruption_remains_retryable_without_atomicity(
@@ -353,7 +358,7 @@ def test_hard_interruption_remains_retryable_without_atomicity(
 
     monkeypatch.setattr(subject, "_write_private_exact", hard_interrupt)
     with pytest.raises(KeyboardInterrupt):
-        actor.activate(first_iit_source_only=True)
+        actor.activate()
 
     private_dir = config_dir / "repository-mirrors"
     desired_file = private_dir / "managed-repositories.v1.json"
@@ -363,8 +368,8 @@ def test_hard_interruption_remains_retryable_without_atomicity(
         config_dir / "runner-mcp.env"
     ).read_bytes()
     monkeypatch.setattr(subject, "_write_private_exact", original_write)
-    assert actor.activate(first_iit_source_only=True)["activated"] is True
-    assert len(json.loads(desired_file.read_text())["repositories"]) == 1
+    assert actor.activate()["activated"] is True
+    assert len(json.loads(desired_file.read_text())["repositories"]) == 11
 
 
 def test_failed_atomic_credential_write_removes_temporary_file(
@@ -403,35 +408,44 @@ def test_failed_atomic_credential_write_removes_temporary_file(
 
 
 
-def test_first_iit_source_activation_selects_only_fixed_aifordable(
+def test_first_iit_source_refuses_legacy_f34_storage_before_any_write(
     monkeypatch, tmp_path,
 ):
     config_dir, token = configure(monkeypatch, tmp_path)
-    environment = {}
+    environment = {"PRESERVED": "yes"}
+    safety = Safety()
     actor = subject.FabricRepositoryMirrorActivator(
-        safety=Safety(),
-        environment=environment,
-        config_dir=config_dir,
+        safety=safety, environment=environment, config_dir=config_dir,
         github_token=token,
     )
-    first = actor.activate(first_iit_source_only=True)
-    private = config_dir / "repository-mirrors" / "managed-repositories.v1.json"
-    before = private.read_bytes()
-    repeated = actor.activate(first_iit_source_only=True)
+    prior_env = (config_dir / "runner-mcp.env").read_bytes()
+    with pytest.raises(
+        subject.FabricRepositoryMirrorActivationError,
+        match="iit-storage-binding-unqualified",
+    ):
+        actor.activate(first_iit_source_only=True)
+    assert safety.calls == []
+    assert environment == {"PRESERVED": "yes"}
+    assert (config_dir / "runner-mcp.env").read_bytes() == prior_env
+    assert not (config_dir / "repository-mirrors").exists()
 
-    assert first["activated"] is True
-    assert first["reconcileTriggered"] is False
-    assert repeated["activated"] is True
-    assert private.read_bytes() == before
-    assert json.loads(before)["repositories"] == [{
+
+def test_first_iit_manifest_is_one_source_without_legacy_storage(tmp_path):
+    result = first_iit_source_manifest()
+    content = first_iit_source_manifest_json()
+    assert result == json.loads(content)
+    assert result["schemaVersion"] == "runner.fabric/managed-repositories/v1"
+    assert result["repositories"] == [{
         "provider": "github",
-        "repository": "Blacksp1d3r/AIfordable",
+        "repository": AIFORDABLE_REPOSITORY,
         "defaultBranch": "main",
         "backupPolicy": "source.standard",
         "restorePolicy": "source.standard",
     }]
-    assert token not in before.decode("utf-8")
-    assert environment["RUNNER_FABRIC_MANAGED_REPOSITORIES_FILE"] == str(private)
+    assert "f34" not in content.lower()
+    assert "runner-data" not in content.lower()
+    assert "credential" not in content.lower()
+    assert not list(tmp_path.iterdir())
 
 
 def test_first_iit_source_denies_existing_full_set_without_writes(
@@ -455,7 +469,7 @@ def test_first_iit_source_denies_existing_full_set_without_writes(
 
     with pytest.raises(
         subject.FabricRepositoryMirrorActivationError,
-        match="mirror-activation-existing-scope-conflict",
+        match="iit-storage-binding-unqualified",
     ):
         actor.activate(first_iit_source_only=True)
 
@@ -485,35 +499,33 @@ def test_first_iit_activation_rejects_non_boolean_scope(
     assert not (config_dir / "repository-mirrors").exists()
 
 
-def test_first_iit_source_denies_implicit_full_set_expansion(
+def test_existing_one_source_state_never_expands_via_legacy_default(
     monkeypatch, tmp_path,
 ):
     config_dir, token = configure(monkeypatch, tmp_path)
     environment = {"PRESERVED": "yes"}
     actor = subject.FabricRepositoryMirrorActivator(
-        safety=Safety(),
-        environment=environment,
-        config_dir=config_dir,
-        github_token=token,
+        safety=Safety(), environment=environment,
+        config_dir=config_dir, github_token=token,
     )
-    actor.activate(first_iit_source_only=True)
     private = config_dir / "repository-mirrors"
+    private.mkdir(mode=0o700)
     desired = private / "managed-repositories.v1.json"
+    desired.write_text(first_iit_source_manifest_json(), encoding="utf-8")
+    desired.chmod(0o600)
     previous_state = desired.read_bytes()
-    previous_credential = (private / "gitconfig").read_bytes()
     previous_env = (config_dir / "runner-mcp.env").read_bytes()
-
     with pytest.raises(
         subject.FabricRepositoryMirrorActivationError,
         match="mirror-activation-existing-scope-conflict",
     ):
         actor.activate()
-
     assert desired.read_bytes() == previous_state
     assert len(json.loads(desired.read_text(encoding="utf-8"))["repositories"]) == 1
-    assert (private / "gitconfig").read_bytes() == previous_credential
+    assert not (private / "gitconfig").exists()
     assert (config_dir / "runner-mcp.env").read_bytes() == previous_env
-    assert environment["PRESERVED"] == "yes"
+    assert environment == {"PRESERVED": "yes"}
+
 
 @pytest.mark.parametrize(
     "unexpected",

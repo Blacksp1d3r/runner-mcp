@@ -15,10 +15,10 @@ import pytest
 
 from runner_mcp.bridge_processor import BridgeExecutionAdapterError
 from runner_mcp.fabric_bridge import (
-    FabricBridgeClient,
-    FabricBridgeError,
     _FABRIC_REQUIRED_TOOLS,
     _FABRIC_TOOLS,
+    FabricBridgeClient,
+    FabricBridgeError,
 )
 
 SCHEMA = "runner.fabric/bound-fleet-version-view/v1"

@@ -31,6 +31,7 @@ from .bounded_maintenance_executor import (
     PhaseGuard,
     PolicySample,
     Promotion,
+    Release,
     Request,
 )
 from .f35_original_api_native_manager import (
@@ -424,6 +425,40 @@ class GuardedAF227PhaseAuthority:
         self._authority = authority
         self._host = host
 
+    def execute_retained_original_n_once(
+        self, request: RetainedNativeNRequest,
+        action: Callable[[PhaseGuard], Outcome],
+    ) -> Outcome:
+        """Delegate ONLY to F35's real original event15->16->17 JIT owner.
+
+        No ordinary execute_once path, fabricated historical Held lineage or
+        fallback Fabric authority can grant this effect.
+        """
+        if (
+            type(self._host) is not AF227RetainedNormalFixedHost
+            or type(request) is not RetainedNativeNRequest
+            or request.binding != self._host._binding
+            or self._authority is not self._host._f35
+            or not callable(action)
+        ):
+            raise NativeManagerUnproved("original F35 retained N authority unavailable")
+        predecessor = self._authority.retained_original_n_predecessor_readonly()
+        if predecessor != self._host._retained_predecessor:
+            raise NativeManagerUnproved("original F35 N predecessor changed")
+
+        def guarded(guard: PhaseGuard) -> Outcome:
+            scope = _GuardedEffect(request=request, guard=guard, host=self._host)
+            token = _RUNNING_NATIVE.set(scope)
+            try:
+                return action(guard)
+            finally:
+                scope.open = False
+                _RUNNING_NATIVE.reset(token)
+
+        return self._authority.execute_retained_original_n_once(
+            predecessor=predecessor, request=request, action=guarded,
+        )
+
     def execute_once(
         self, request: Request, action: Callable[[PhaseGuard], Outcome],
     ) -> Outcome:
@@ -505,6 +540,36 @@ def _receipt(result: object, expected_disk: str) -> str:
     if not _sha(sha) or getattr(result, "disk", None) != expected_disk:
         raise NativeManagerUnproved("native AF227 file effect receipt unproved")
     return sha
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedNormalNativeBinding:
+    """Original F35 fifth-N owner binding WITHOUT invented historical Held PID.
+
+    Not an ordinary Binding: original_generation/PromotionLineage cannot be
+    reconstructed after the fifth P-HOLD. This class is owner-local only.
+    """
+
+    operation: str
+    owner: str
+    fence: int
+    topology_revision: str
+    plan_digest: str
+    target: str
+    manager: str
+    original: Release
+    candidate: Release
+    promotion: Promotion
+    receipt_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedNativeNRequest:
+    """The F35-original one-shot N request, never a regular Phase Request."""
+
+    binding: RetainedNormalNativeBinding
+    phase: Phase
+    expected_before: Observation
 
 
 class AF227OwnerFixedHost(FixedHost):
@@ -1157,3 +1222,201 @@ class AF227OwnerFixedHost(FixedHost):
             Phase.RESTORE_ORIGINAL, Phase.RESTORE_ORIGINAL_AFTER_P,
         )
         self._manager.start()
+
+
+
+class AF227RetainedNormalFixedHost(AF227OwnerFixedHost):
+    """Owner-reattested Native Normal disk with the SAME original F35 N guard.
+
+    A retained fifth has no trustworthy historical Held Generation in memory.
+    This restricted host has no generic P/start/stop capability. Its inherited
+    readbacks reuse the genuine AF227 Native and loaded-code readers, while
+    ONLY the existing bounded executor can call its guarded manager reload.
+    """
+
+    def __init__(self) -> None:
+        raise NativeManagerUnproved("retained original host requires F35 binding")
+
+    @classmethod
+    def bind_original_pending_n(
+        cls, *, authority: object,
+    ) -> AF227RetainedNormalFixedHost:
+        """Read-only authenticated event15 and native P preimage, then bind.
+
+        The original ManualSingleHostAPIAuthority alone authenticates journal,
+        SQL CLAIMED, CI exclusions and original flock. The F35 owner provides
+        its already sealed AF227 v4 source; this function never imports an
+        arbitrary module, invents a retired PID or performs daemon-reload.
+        """
+        try:
+            from aifordable_api.af227_d1_native import (
+                D1_HELD_SHA256,
+                D1_NORMAL_SHA256,
+                D1_READY_SHA256,
+                D1_WHEEL,
+                D1NativeCustodyReader,
+                D1NativeFiles,
+            )
+            from aifordable_api.af227_loaded_owner import AF227ActualLoadedOwnerReader
+            from runner_fabric.f35_d1_original_loaded import (
+                _OLD_SOURCE_MANIFEST,
+                RetainedD1NormalPBinding,
+            )
+            from runner_fabric.f35_manual_single_host import (
+                ManualSingleHostAPIAuthority,
+                ManualSQLClaim,
+                RetainedOriginalNPredecessor,
+            )
+        except ImportError as exc:
+            raise NativeManagerUnproved("retained original owner source unavailable") from exc
+        if type(authority) is not ManualSingleHostAPIAuthority:
+            raise NativeManagerUnproved("original F35 owner authority unavailable")
+        owner = authority._owner
+        scope = authority.scope
+        claim = authority._claim
+        if (
+            getattr(owner, "host", None) is not None
+            or type(claim) is not ManualSQLClaim
+            or getattr(authority, "_lock_fd", None) is None
+        ):
+            raise NativeManagerUnproved("original F35 host already bound or unclaimed")
+        # This is NOT a caller-selected evidence object. The genuine original
+        # F35 authority mints it while re-attesting its journal and SQL/CI.
+        predecessor = authority.retained_original_n_predecessor_readonly()
+        bound = getattr(owner, "_retained_p_binding", None)
+        if (
+            type(predecessor) is not RetainedOriginalNPredecessor
+            or type(bound) is not RetainedD1NormalPBinding
+            or type(owner.files) is not D1NativeFiles
+            or type(bound.manager) is not OriginalOwnerUserSystemd
+            or type(bound.reader) is not AF227ActualLoadedOwnerReader
+            or type(bound.generation) is not Generation
+            or predecessor.operation != scope.operation
+            or predecessor.live_generation != (
+                bound.generation.boot, bound.generation.pid,
+                bound.generation.start_ticks,
+            )
+            or bound.loaded_observation != AF227LoadedOwnerObservation(
+                bound.generation, D1_WHEEL, "ready",
+            )
+            or not _sha(bound.original_native_receipt_sha256)
+        ):
+            raise NativeManagerUnproved("original F35 Native and loaded D1 binding differs")
+        native = D1NativeCustodyReader.for_original_owner(owner.files)
+        custody = AF227VerifiedCustodyAdapter(
+            native,
+            original_receipt_sha256=bound.original_native_receipt_sha256,
+        )
+        disk, again = (
+            custody.inspect_state(scope.operation),
+            custody.inspect_state(scope.operation),
+        )
+        before, readback = bound.manager.observe(), bound.manager.observe()
+        if (
+            disk != again or disk.profile != "normal"
+            or disk.ready_receipt_sha256 != predecessor.native_ready_receipt_sha256
+            or disk.normal_receipt_sha256 != predecessor.native_normal_receipt_sha256
+            or disk.selector_digest != D1_NORMAL_SHA256
+            or disk.custody != CustodyProof(
+                CustodyState.CANDIDATE, predecessor.native_normal_receipt_sha256,
+            )
+            or before != readback or before.generation != bound.generation
+            or before.state != "active" or before.listener != "owned"
+            or before.cgroup_empty is not False or before.unit_loaded is not True
+            or before.pending_jobs != 0 or before.need_daemon_reload is not True
+            or before.effective_restart != "no"
+            or before.force_restart_empty is not True
+        ):
+            raise NativeManagerUnproved("original F35 actual Native Normal P not stable")
+        # Derive profile/policy from independently pinned original bytes,
+        # actual AF227 custody and the genuine systemd manager readback.
+        binding = RetainedNormalNativeBinding(
+            operation=scope.operation, owner=scope.owner, fence=claim.generation,
+            topology_revision=scope.topology_revision,
+            plan_digest=scope.plan_digest, target=scope.target,
+            manager="aifordable-control-api.service",
+            original=Release(bound.native_observation.selector_digest, _OLD_SOURCE_MANIFEST),
+            candidate=Release(D1_HELD_SHA256, D1_WHEEL),
+            promotion=Promotion(
+                Release(D1_READY_SHA256, D1_WHEEL),
+                predecessor.native_ready_receipt_sha256,
+            ),
+            receipt_digest=bound.original_native_receipt_sha256,
+        )
+        profile = NormalPolicyProfile(
+            release=Release(D1_NORMAL_SHA256, D1_WHEEL),
+            custody_receipt_digest=predecessor.native_normal_receipt_sha256,
+            maintenance_policy_digest=native_policy_digest(before),
+            normal_policy_digest=native_policy_digest(
+                replace(before, effective_restart="on-failure", need_daemon_reload=False),
+            ),
+            normal_force_restart_empty=True,
+        )
+        self = object.__new__(cls)
+        self._binding = binding
+        self._manager = bound.manager
+        self._files = owner.files
+        self._custody = custody
+        self._loaded = bound.reader
+        self._legacy_original = None
+        self._original_git_source_pin = None
+        self._normal_profile = profile
+        self._normal_profile_sealed = False
+        self._f35 = authority
+        self._side_factory = bind_existing_af227_file_side
+        self._held_sha = disk.held_receipt_sha256
+        self._ready_sha = disk.ready_receipt_sha256
+        self._normal_sha = disk.normal_receipt_sha256
+        self._side = None
+        self._retained_predecessor = predecessor
+        # Only the already-authorized F35 event15 AND two independent native
+        # readbacks permit this *observation* seal, never a normal P permit.
+        self._normal_profile_sealed = True
+        try:
+            first, second = self.observe_policy(), self.observe_policy()
+            if (
+                first != second or first.observation.generation != bound.generation
+                or first.observation.selector_digest != D1_NORMAL_SHA256
+                or first.observation.readiness != "ready"
+                or first.observation.need_daemon_reload is not True
+                or first.policy_digest != profile.maintenance_policy_digest
+                or authority.retained_original_n_predecessor_readonly()
+                != predecessor
+            ):
+                raise NativeManagerUnproved("retained original D1 host preimage changed")
+            owner.host = self  # In-memory only; the F35 owner remains authoritative.
+            if authority.retained_original_n_predecessor_readonly() != predecessor:
+                raise NativeManagerUnproved("retained original owner changed after bind")
+        except Exception:
+            owner.host = None
+            self._normal_profile_sealed = False
+            raise
+        return self
+
+    def retained_n_request(self) -> RetainedNativeNRequest:
+        """Owner-current request for N; not an authority or a replayable token."""
+        if (
+            self._f35._owner.host is not self
+            or self._f35.retained_original_n_predecessor_readonly()
+            != self._retained_predecessor
+        ):
+            raise NativeManagerUnproved("original F35 retained N custody unavailable")
+        first, second = self.observe_policy(), self.observe_policy()
+        if first != second or first.observation.need_daemon_reload is not True:
+            raise NativeManagerUnproved("original retained N preimage changed")
+        return RetainedNativeNRequest(
+            self._binding, Phase.CONFIRM_NORMAL_POLICY, first.observation,
+        )
+
+    def reload_manager(self) -> None:
+        """Only the currently admitted ORIGINAL F35 event16 guarded callback."""
+        active = _RUNNING_NATIVE.get()
+        if (
+            active is None or active.open is not True or active.host is not self
+            or type(active.request) is not RetainedNativeNRequest
+            or active.request.binding != self._binding
+            or active.request.phase is not Phase.CONFIRM_NORMAL_POLICY
+            or active.guard.revalidate(active.request) is not None
+        ):
+            raise NativeManagerUnproved("retained F35 N without original reservation")
+        self._manager.reload_manager()

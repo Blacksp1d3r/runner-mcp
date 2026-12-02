@@ -230,7 +230,7 @@ def observe_qualified_quick_review(
             base_sha=original.base_sha,
             source_sha256=original.source_sha256,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - never disclose a private reader's failure
         return _result(
             original.review_work_id,
             state="blocked", reason="review_snapshot_unavailable",

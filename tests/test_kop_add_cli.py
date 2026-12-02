@@ -161,6 +161,20 @@ class KOPTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn('"project": "Runner-MCP"', result.stdout)
 
+    def test_check_never_skips_empty_or_binary_code(self) -> None:
+        baseline = self.git("rev-parse", "HEAD").stdout.strip()
+        empty = self.new_file("empty.py", "")
+        binary = self.new_file("binary.py", "\x00")
+        for options in ((), ("--base", baseline)):
+            if options:
+                self.git("commit", "-qm", "add invalid source files")
+            result = self.run_kop("check", *options)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("empty.py", result.stdout)
+            self.assertIn("binary.py", result.stdout)
+            self.assertEqual(empty.read_bytes(), b"")
+            self.assertEqual(binary.read_bytes(), b"\x00")
+
     def test_check_does_not_change_any_file(self) -> None:
         target = self.new_file("wrong.js", "console.log(1)\n")
         before = target.read_bytes()

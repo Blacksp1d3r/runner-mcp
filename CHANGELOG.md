@@ -1,3 +1,9 @@
+## 0.1.235 — C #844 bounded original-host quick-review observation (SOURCE ONLY)
+
+- Add a private, nonregistered, read-only adapter for reports from the existing deterministic quick reviewer. Preserve the existing Fabric parser through an injected normalizer; no parallel scanner, controller, relay, scheduler or public tool.
+- Refuse stale original work/lease/host-policy, mutated PR revision/digest, spoofed reviewer identity and forged advisory fields before any existing-report read or positive advisory.
+- A normalized local preview is advisory only: no dispatch, publication, approval, persistent result, or original requester ACK. Original-host live admission, scanner readback and end-to-end ACK remain unqualified; no host/package/cron/service changes.
+
 ## 0.1.233 — IIT #431 independent AIfordable source candidate, legacy F34 HOLD (SOURCE ONLY)
 
 - Following the operator's F34 stop decision, reject the old `first_iit_source_only=True` activation **before private-file, credential or storage access**. The historical F34-backed legacy default remains untouched, but is no longer an IIT deployment route.

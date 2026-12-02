@@ -291,6 +291,7 @@ class KOPTest(unittest.TestCase):
         )
         self.new_file("valid.md", content)
         checker = TOOL.with_name("check_kop_header.py")
+
         def readonly() -> subprocess.CompletedProcess[str]:
             return subprocess.run(
                 [sys.executable, str(checker), "--staged", "--strict"],

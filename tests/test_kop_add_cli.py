@@ -305,6 +305,38 @@ class KOPTest(unittest.TestCase):
         self.assertEqual(self.run_kop("check").returncode, 0)
         self.assertEqual((self.root / "valid.md").read_text(encoding="utf-8"), content)
 
+    def test_windows_crlf_source_is_preserved(self) -> None:
+        target = self.root / "windows.py"
+        source = b"#!/usr/bin/env python3\r\nprint('ok')\r\n"
+        target.write_bytes(source)
+        self.git("add", "windows.py")
+        self.assertEqual(self.add("windows.py").returncode, 0)
+        data = target.read_bytes()
+        self.assertTrue(data.startswith(b"#!/usr/bin/env python3\r\n# KOP | "))
+        self.assertTrue(data.endswith(b"print('ok')\r\n"))
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+
+    def test_utf8_bom_is_preserved(self) -> None:
+        target = self.root / "bom.py"
+        source = b"\xef\xbb\xbfprint('ok')\n"
+        target.write_bytes(source)
+        self.git("add", "bom.py")
+        self.assertEqual(self.add("bom.py").returncode, 0)
+        data = target.read_bytes()
+        self.assertTrue(data.startswith(b"\xef\xbb\xbf# KOP | "))
+        self.assertTrue(data.endswith(b"print('ok')\n"))
+
+    def test_shell_script_executable_permission_survives_add(self) -> None:
+        target = self.root / "task.sh"
+        source = "#!/bin/sh\nprintf '%s\\n' ok\n"
+        target.write_text(source, encoding="utf-8")
+        target.chmod(0o755)
+        self.git("add", "task.sh")
+        self.assertEqual(self.add("task.sh").returncode, 0)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+        self.assertTrue(target.read_text(encoding="utf-8").startswith(
+            "#!/bin/sh\n# KOP | "))
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

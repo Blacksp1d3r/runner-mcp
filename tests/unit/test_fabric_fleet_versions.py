@@ -1,3 +1,4 @@
+# KOP | Eigenaar: Blacksp1d3r | Project: runner-mcp | Programma: F30 #924 | Aangemaakt in versie: 0.1.233 | Datum: 2026-12-02 | Doel: bounded Fabric fleet status regressies.
 """F30 #924: no-arg fleet views over the existing authenticated Fabric bridge.
 
 These synthetic peer payloads do not touch hosts, Agent Bus, credentials,

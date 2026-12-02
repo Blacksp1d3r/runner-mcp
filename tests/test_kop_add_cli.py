@@ -250,6 +250,38 @@ class KOPTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("PROJECT_IDENTITY", result.stdout)
 
+    def test_check_refuses_duplicate_project_fields(self) -> None:
+        source = (
+            "# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | "
+            "Project: Other | Programma: dup | Aangemaakt in versie: 0.1.232 | "
+            "Datum: 2026-12-02 | Doel: Tests verwerken\npass\n"
+        )
+        self.new_file("duplicate.py", source)
+        result = self.run_kop("check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("dubbel", result.stdout)
+
+    def test_check_refuses_impossible_calendar_date(self) -> None:
+        source = (
+            "# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | "
+            "Programma: impossible | Aangemaakt in versie: 0.1.232 | "
+            "Datum: 2026-02-29 | Doel: Tests verwerken\npass\n"
+        )
+        self.new_file("impossible.py", source)
+        result = self.run_kop("check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("kalenderdatum", result.stdout)
+
+    def test_check_accepts_real_leap_date(self) -> None:
+        source = (
+            "# KOP | Eigenaar: Blacksp1d3r | Project: Runner-MCP | "
+            "Programma: leap | Aangemaakt in versie: 0.1.232 | "
+            "Datum: 2028-02-29 | Doel: Tests verwerken\npass\n"
+        )
+        self.new_file("leap.py", source)
+        result = self.run_kop("check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_js_compiler_directive_refused(self) -> None:
         target = self.new_file("typed.ts", "/// <reference types=\"node\" />\nlet a = 1;\n")
         self.assertEqual(self.add("typed.ts").returncode, 2)

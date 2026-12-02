@@ -1492,7 +1492,9 @@ def _validate_fleet_versions(value: object) -> dict[str, Any]:
     _exact_keys(value, required, "fleet versions")
     if (
         value["schema_version"] != _FLEET_ROSTER_SCHEMA
+        or type(value["state"]) is not str
         or value["state"] not in {"observed", "partial", "unknown"}
+        or type(value["reason_code"]) is not str
         or value["reason_code"] not in {
             "cached_observations_only", "canonical_roster_changed",
         }
@@ -1526,6 +1528,7 @@ def _validate_fleet_versions(value: object) -> dict[str, Any]:
             or type(service) is not str
             or _FLEET_SERVICE.fullmatch(service) is None
             or service <= previous_service
+            or type(state) is not str
             or state not in {"observed", "unknown"}
         ):
             raise FabricBridgeError("invalid fleet version row")

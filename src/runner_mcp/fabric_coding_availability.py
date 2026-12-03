@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -159,7 +160,9 @@ class FabricCodingAvailabilityQualificationRunner:
                 return report("blocked", "operator_stop_active")
             return report("blocked", "operator_safety_unqualified")
         try:
-            self._validated_launcher()
+            launcher, expected = self._validated_launcher()
+            fd = self._open_pinned_launcher(launcher, expected)
+            os.close(fd)
         except FabricCodingAvailabilityQualificationError:
             return report("wait", "fabric_launcher_unqualified")
         try:
@@ -172,31 +175,40 @@ class FabricCodingAvailabilityQualificationRunner:
         expected = _expected_case(case)
         _validate_revision(expected_revision)
         self.safety.assert_action_allowed(ActionClass.TEST)
-        launcher = self._validated_launcher()
+        launcher, launcher_stat = self._validated_launcher()
         env = self._private_environment()
 
+        # Keep the already-validated executable inode open across the fixed
+        # subprocess launch. The mutable ~/.local/bin symlink is NEVER exec'd.
+        # pass_fds preserves this one bounded read-only descriptor for a
+        # script interpreter as well as native binaries on Linux.
+        fd = self._open_pinned_launcher(launcher, launcher_stat)
         try:
-            completed = self._runner(
-                [
-                    str(launcher),
-                    "coding-agent-availability-qualify",
-                    case,
-                    expected_revision,
-                ],
-                cwd="/",
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=300,
-                check=False,
-                shell=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise FabricCodingAvailabilityQualificationError(
-                "fabric_coding_availability_qualification_unavailable"
-            ) from exc
+            try:
+                completed = self._runner(
+                    [
+                        f"/proc/self/fd/{fd}",
+                        "coding-agent-availability-qualify",
+                        case,
+                        expected_revision,
+                    ],
+                    cwd="/",
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=300,
+                    check=False,
+                    shell=False,
+                    pass_fds=(fd,),
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise FabricCodingAvailabilityQualificationError(
+                    "fabric_coding_availability_qualification_unavailable"
+                ) from exc
+        finally:
+            os.close(fd)
 
         stdout = completed.stdout if isinstance(completed.stdout, str) else ""
         stderr = completed.stderr if isinstance(completed.stderr, str) else ""
@@ -226,8 +238,25 @@ class FabricCodingAvailabilityQualificationRunner:
             expected=expected,
         )
 
-    def _validated_launcher(self) -> Path:
+    @staticmethod
+    def _trusted_directory(path: Path) -> bool:
+        try:
+            metadata = path.lstat()
+        except OSError:
+            return False
+        return (
+            stat.S_ISDIR(metadata.st_mode)
+            and metadata.st_uid in (0, os.geteuid())
+            and not metadata.st_mode & 0o022
+        )
+
+    def _validated_launcher(self) -> tuple[Path, os.stat_result]:
         launcher = self.home / ".local" / "bin" / "runner-fabric"
+        slots = (
+            self.home / ".local" / "state" / "runner-fabric"
+            / "control-plane-update" / "slots"
+        )
+        denied = "fabric_coding_availability_qualification_launcher_unmanaged"
         try:
             metadata = launcher.lstat()
         except OSError as exc:
@@ -235,28 +264,89 @@ class FabricCodingAvailabilityQualificationRunner:
                 "fabric_coding_availability_qualification_launcher_unavailable"
             ) from exc
         if not stat.S_ISLNK(metadata.st_mode):
-            raise FabricCodingAvailabilityQualificationError(
-                "fabric_coding_availability_qualification_launcher_unmanaged"
-            )
+            raise FabricCodingAvailabilityQualificationError(denied)
+        # No managed path component may be a symlink or writable by other
+        # accounts. Never resolve slots first: that would silently accept an
+        # owner-controlled redirect outside the fixed managed namespace.
+        parents = (
+            self.home, self.home / ".local", self.home / ".local" / "bin",
+            self.home / ".local" / "state",
+            self.home / ".local" / "state" / "runner-fabric",
+            slots.parent, slots,
+        )
+        if any(not self._trusted_directory(path) for path in parents):
+            raise FabricCodingAvailabilityQualificationError(denied)
         try:
+            # First inspect the LEXICAL symlink destination without resolving
+            # any component. Checking only launcher.resolve() hid redirects
+            # from e.g. slots/<revision> to a different directory in slots.
+            selected = launcher.readlink()
+            declared = Path(os.path.normpath(str(
+                selected if selected.is_absolute()
+                else launcher.parent / selected
+            )))
             resolved = launcher.resolve(strict=True)
-            slots = (
-                self.home
-                / ".local"
-                / "state"
-                / "runner-fabric"
-                / "control-plane-update"
-                / "slots"
-            ).resolve(strict=True)
         except (OSError, RuntimeError) as exc:
-            raise FabricCodingAvailabilityQualificationError(
-                "fabric_coding_availability_qualification_launcher_unmanaged"
-            ) from exc
-        if not resolved.is_relative_to(slots) or not os.access(resolved, os.X_OK):
-            raise FabricCodingAvailabilityQualificationError(
-                "fabric_coding_availability_qualification_launcher_unmanaged"
+            raise FabricCodingAvailabilityQualificationError(denied) from exc
+        if not declared.is_relative_to(slots) or resolved != declared:
+            raise FabricCodingAvailabilityQualificationError(denied)
+        # Every component of the ORIGINAL selected pathname must be a
+        # real trusted directory; resolve() alone cannot attest this.
+        relative = declared.relative_to(slots)
+        candidate = slots
+        for part in relative.parts[:-1]:
+            candidate = candidate / part
+            if not self._trusted_directory(candidate):
+                raise FabricCodingAvailabilityQualificationError(denied)
+        try:
+            executable = declared.lstat()
+        except OSError as exc:
+            raise FabricCodingAvailabilityQualificationError(denied) from exc
+        if (
+            not stat.S_ISREG(executable.st_mode)
+            or executable.st_uid not in (0, os.geteuid())
+            or executable.st_nlink != 1
+            or executable.st_mode & 0o022
+            or not os.access(declared, os.X_OK)
+        ):
+            raise FabricCodingAvailabilityQualificationError(denied)
+        return declared, executable
+
+    @staticmethod
+    def _open_pinned_launcher(launcher: Path, expected: os.stat_result) -> int:
+        denied = "fabric_coding_availability_qualification_launcher_unmanaged"
+        # /proc/self/fd is a Linux-only local inode binding. On a platform
+        # without it, do not fall back to an unpinned path or generic shell.
+        if sys.platform != "linux" or not Path("/proc/self/fd").is_dir():
+            raise FabricCodingAvailabilityQualificationError(denied)
+        try:
+            fd = os.open(
+                launcher, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
             )
-        return launcher
+            try:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_uid not in (0, os.geteuid())
+                    or info.st_nlink != 1 or info.st_mode & 0o022
+                    or not info.st_mode & 0o111
+                    # A different valid file may be renamed over the target
+                    # after source validation but before os.open(). Never
+                    # execute a substituted inode or changed source bytes.
+                    or (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    != (expected.st_dev, expected.st_ino, expected.st_size,
+                        expected.st_mtime_ns)
+                    or os.readlink(f"/proc/self/fd/{fd}") != str(launcher)
+                ):
+                    raise FabricCodingAvailabilityQualificationError(denied)
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+        except FabricCodingAvailabilityQualificationError:
+            raise
+        except OSError as exc:
+            raise FabricCodingAvailabilityQualificationError(denied) from exc
 
     def _private_environment(self) -> dict[str, str]:
         values: dict[str, str] = {}

@@ -893,3 +893,191 @@ def test_stage_cli_opt_in_preserves_default_receipt(monkeypatch, capsys, flag):
     output = capsys.readouterr()
     assert json.loads(output.out) == {"example_receipt": True}
     assert output.err == ""
+
+
+@pytest.fixture
+def pinned_pip_wheel(offline_wheelhouse: Path) -> tuple[Path, str]:
+    wheel = offline_wheelhouse / "pip-25.3-py3-none-any.whl"
+    wheel.write_bytes(b"synthetic-pinned-pip-wheel")
+    wheel.chmod(0o600)
+    return wheel, hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+
+def test_pipless_plan_requires_independent_pin_and_existing_wheelhouse(
+    manifest: Path, source: tuple[Path, str, str], tmp_path: Path,
+    pinned_pip_wheel: tuple[Path, str],
+) -> None:
+    wheel, sha = pinned_pip_wheel
+    kwargs = dict(home=tmp_path / "home", machine_digest="a" * 64)
+    with pytest.raises(bootstrap.LocalBootstrapError, match="pip_bootstrap_pin_invalid"):
+        bootstrap.plan_local_stage(manifest, source[0], pip_bootstrap_sha256=sha, **kwargs)
+    with pytest.raises(bootstrap.LocalBootstrapError, match="pip_bootstrap_digest_mismatch"):
+        bootstrap.plan_local_stage(
+            manifest, source[0], wheelhouse=wheel.parent,
+            pip_bootstrap_sha256="b" * 64, **kwargs,
+        )
+    plan = bootstrap.plan_local_stage(
+        manifest, source[0], wheelhouse=wheel.parent,
+        pip_bootstrap_sha256=sha, **kwargs,
+    )
+    ordinary = bootstrap.plan_local_stage(
+        manifest, source[0], wheelhouse=wheel.parent, **kwargs,
+    )
+    assert plan.digest != ordinary.digest
+    assert not (tmp_path / "home").exists()
+
+
+@pytest.mark.parametrize("scenario", [
+    "duplicate", "stale", "symlink", "old_pip", "uppercase_sha",
+])
+def test_pipless_plan_denies_invalid_wheel_without_stage_effects(
+    scenario: str, manifest: Path, source: tuple[Path, str, str],
+    tmp_path: Path, pinned_pip_wheel: tuple[Path, str],
+) -> None:
+    wheel, sha = pinned_pip_wheel
+    if scenario == "duplicate":
+        second = wheel.parent / "pip-24.0-py3-none-any.whl"
+        second.write_bytes(b"second-wheel")
+        second.chmod(0o600)
+    elif scenario == "stale":
+        wheel.write_bytes(b"changed")
+    elif scenario == "symlink":
+        wheel.unlink()
+        wheel.symlink_to(manifest)
+    elif scenario == "old_pip":
+        wheel.rename(wheel.parent / "pip-23.1-py3-none-any.whl")
+    elif scenario == "uppercase_sha":
+        sha = sha.upper()
+    with pytest.raises(bootstrap.LocalBootstrapError):
+        bootstrap.plan_local_stage(
+            manifest, source[0], home=tmp_path / "home", machine_digest="a" * 64,
+            wheelhouse=wheel.parent, pip_bootstrap_sha256=sha,
+        )
+    assert not (tmp_path / "home").exists()
+
+
+def test_pipless_stage_passes_only_pinned_local_wheel_to_existing_installer(
+    manifest: Path, source: tuple[Path, str, str], tmp_path: Path,
+    pinned_pip_wheel: tuple[Path, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wheel, sha = pinned_pip_wheel
+    home = tmp_path / "home"
+    plan = bootstrap.plan_local_stage(
+        manifest, source[0], home=home, machine_digest="a" * 64,
+        wheelhouse=wheel.parent, pip_bootstrap_sha256=sha,
+    )
+    preflights = []
+    monkeypatch.setattr(bootstrap, "_preflight_real_venv_pip", lambda path: preflights.append(path))
+    invocations = []
+
+    def synthetic_runner(args, **kw):
+        invocations.append(args)
+        env = kw["env"]
+        assert env["RUNNER_MCP_PIP_BOOTSTRAP_WHEEL"] == str(wheel)
+        assert env["RUNNER_MCP_PIP_BOOTSTRAP_SHA256"] == sha
+        assert env["PIP_NO_INDEX"] == "1"
+        assert env["PIP_CONFIG_FILE"] == "/dev/null"
+        assert env["PIP_FIND_LINKS"] == str(wheel.parent)
+        assert "PYTHONPATH" not in env
+        assert kw["stdin"] is subprocess.DEVNULL
+        if args[0] == "/usr/bin/bash":
+            bin_root = plan.stage_root / "runtime" / "venv" / "bin"
+            bin_root.mkdir(parents=True)
+            (bin_root / "runner-mcp").write_text("synthetic")
+            (bin_root / "runner-mcp").chmod(0o700)
+            (bin_root / "python").write_text("synthetic")
+            (plan.stage_root / "bin" / "runner-mcp").symlink_to(
+                bin_root / "runner-mcp"
+            )
+        return subprocess.CompletedProcess(args, 0)
+
+    receipt = bootstrap.stage_local_runner_mcp(
+        manifest, source[0], accept_digest=plan.digest, home=home,
+        machine_digest="a" * 64, wheelhouse=wheel.parent,
+        pip_bootstrap_sha256=sha, runner=synthetic_runner,
+    )
+    assert preflights == [wheel]
+    assert len(invocations) == 3
+    assert receipt["stage_complete"] is True
+    assert receipt["service_activation"] is False
+    assert receipt["relay_enrollment"] is False
+    assert receipt["original_client_ack"] is False
+
+
+def test_pipless_stage_refuses_changed_wheel_before_success_marker(
+    manifest: Path, source: tuple[Path, str, str], tmp_path: Path,
+    pinned_pip_wheel: tuple[Path, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wheel, sha = pinned_pip_wheel
+    home = tmp_path / "home"
+    plan = bootstrap.plan_local_stage(
+        manifest, source[0], home=home, machine_digest="a" * 64,
+        wheelhouse=wheel.parent, pip_bootstrap_sha256=sha,
+    )
+    monkeypatch.setattr(bootstrap, "_preflight_real_venv_pip", lambda path: None)
+
+    def mutated_runner(args, **kw):
+        if args[0] == "/usr/bin/bash":
+            bin_root = plan.stage_root / "runtime" / "venv" / "bin"
+            bin_root.mkdir(parents=True)
+            (bin_root / "runner-mcp").write_text("synthetic")
+            (bin_root / "runner-mcp").chmod(0o700)
+            (bin_root / "python").write_text("synthetic")
+            (plan.stage_root / "bin" / "runner-mcp").symlink_to(
+                bin_root / "runner-mcp"
+            )
+            wheel.write_bytes(b"changed-during-install")
+        return subprocess.CompletedProcess(args, 0)
+
+    with pytest.raises(bootstrap.LocalBootstrapError, match="offline_wheelhouse_changed"):
+        bootstrap.stage_local_runner_mcp(
+            manifest, source[0], accept_digest=plan.digest,
+            home=home, machine_digest="a" * 64, wheelhouse=wheel.parent,
+            pip_bootstrap_sha256=sha, runner=mutated_runner,
+        )
+    assert not (plan.stage_root / "stage-result.json").exists()
+
+
+def test_pipless_preflight_really_uses_without_pip_and_temp_wheel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    wheel = tmp_path / "pip-25.3-py3-none-any.whl"
+    wheel.write_bytes(b"fake fixture wheel; subprocess is stubbed")
+    observed = []
+
+    def fake_run(args, **kwargs):
+        observed.append((args, kwargs["env"]))
+        if args[:3] == ["/usr/bin/python3", "-m", "venv"]:
+            assert args[3:5] == ["--copies", "--without-pip"]
+            return subprocess.CompletedProcess(args, 0)
+        if args[-1] == str(wheel):
+            assert kwargs["env"]["PYTHONPATH"] == str(wheel)
+            assert kwargs["env"]["PIP_NO_INDEX"] == "1"
+            return subprocess.CompletedProcess(args, 0)
+        assert "PYTHONPATH" not in kwargs["env"]
+        return subprocess.CompletedProcess(
+            args, 0, stdout=b"pip 25.3 from isolated-test (python 3.12)",
+        )
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", fake_run)
+    _REAL_PREFLIGHT(wheel)
+    assert len(observed) == 3
+
+
+def test_pipless_preflight_failed_bootstrap_stops_without_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    wheel = tmp_path / "pip-25.3-py3-none-any.whl"
+    failures = []
+
+    def fake_run(args, **_kwargs):
+        failures.append(args)
+        return subprocess.CompletedProcess(
+            args, 0 if args[:3] == ["/usr/bin/python3", "-m", "venv"] else 1,
+        )
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", fake_run)
+    with pytest.raises(bootstrap.LocalBootstrapError, match="pip_wheel_bootstrap_unavailable"):
+        _REAL_PREFLIGHT(wheel)
+    assert len(failures) == 2
+

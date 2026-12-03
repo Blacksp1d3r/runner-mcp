@@ -303,10 +303,72 @@ def _offline_wheelhouse_sha256(directory: Path) -> str:
         raise LocalBootstrapError("offline_wheelhouse_unavailable") from exc
 
 
+
+def _pinned_pip_bootstrap_wheel(directory: Path | None, expected_sha256: str | None) -> Path | None:
+    """Admit exactly one private pip wheel; the plan binds its exact bytes.
+
+    This is an optional bootstrap *dependency*, never a package-index lookup.
+    Version and filename are not a trust root: independently approved SHA-256
+    is mandatory, in addition to the complete wheelhouse plan hash.
+    """
+    if expected_sha256 is None:
+        return None
+    if (type(expected_sha256) is not str
+            or _HEX64.fullmatch(expected_sha256) is None
+            or not isinstance(directory, Path)):
+        raise LocalBootstrapError("pip_bootstrap_pin_invalid")
+    _offline_wheelhouse_sha256(directory)
+    candidates = []
+    for entry in directory.iterdir():
+        version = re.fullmatch(
+            r"pip-([0-9]+)\.([0-9]+)(?:\.([0-9]+))?-py3-none-any\.whl",
+            entry.name,
+        )
+        if version is not None:
+            candidates.append((entry, version))
+    if len(candidates) != 1:
+        raise LocalBootstrapError("pip_bootstrap_wheel_ambiguous")
+    wheel, version = candidates[0]
+    if (int(version[1]), int(version[2])) < (23, 2):
+        raise LocalBootstrapError("pip_bootstrap_version_unsupported")
+    try:
+        metadata = wheel.lstat()
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                or metadata.st_mode & 0o077 or metadata.st_nlink != 1
+                or not 0 < metadata.st_size <= 128 * 1024 * 1024):
+            raise LocalBootstrapError("pip_bootstrap_custody_invalid")
+        flags = os.O_RDONLY
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(wheel, flags)
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if ((opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
+                    != (metadata.st_dev, metadata.st_ino, metadata.st_size,
+                        metadata.st_mtime_ns)):
+                raise LocalBootstrapError("pip_bootstrap_wheel_changed")
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(65536), b""):
+                digest.update(chunk)
+            final = os.fstat(stream.fileno())
+            if (final.st_size, final.st_mtime_ns) != (
+                opened.st_size, opened.st_mtime_ns
+            ):
+                raise LocalBootstrapError("pip_bootstrap_wheel_changed")
+        if digest.hexdigest() != expected_sha256:
+            raise LocalBootstrapError("pip_bootstrap_digest_mismatch")
+    except LocalBootstrapError:
+        raise
+    except OSError as exc:
+        raise LocalBootstrapError("pip_bootstrap_wheel_unavailable") from exc
+    return wheel
+
+
 def plan_local_stage(
     manifest_path: Path, source_root: Path, *,
     home: Path | None = None, machine_digest: str | None = None,
     wheelhouse: Path | None = None,
+    pip_bootstrap_sha256: str | None = None,
 ) -> LocalStagePlan:
     if sys.version_info < (3, 12) or sys.platform != "linux":
         raise LocalBootstrapError("runtime_unsupported")
@@ -337,6 +399,9 @@ def plan_local_stage(
     }
     if wheelhouse is not None:
         canonical["offline_wheelhouse_sha256"] = _offline_wheelhouse_sha256(wheelhouse)
+    if pip_bootstrap_sha256 is not None:
+        _pinned_pip_bootstrap_wheel(wheelhouse, pip_bootstrap_sha256)
+        canonical["pip_bootstrap_sha256"] = pip_bootstrap_sha256
     digest = _sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode())
     return LocalStagePlan(
         digest=digest, source_commit=manifest.source_commit,
@@ -346,10 +411,11 @@ def plan_local_stage(
 
 
 
-def _preflight_real_venv_pip() -> None:
+def _preflight_real_venv_pip(pip_bootstrap_wheel: Path | None = None) -> None:
     """Prove that actual isolated venv creation and pip >=23.2 work.
 
     venv --help alone is insufficient on Ubuntu without python3.12-venv.
+    An explicitly pinned pip wheel may bootstrap a --without-pip venv.
     Temporary probe is entirely separate from the immutable stage prefix.
     """
     env = {
@@ -362,13 +428,30 @@ def _preflight_real_venv_pip() -> None:
         with tempfile.TemporaryDirectory(prefix="runner-mcp-venv-preflight-") as temp:
             venv = Path(temp) / "venv"
             created = subprocess.run(
-                ["/usr/bin/python3", "-m", "venv", str(venv)],
+                ["/usr/bin/python3", "-m", "venv",
+                 *(["--copies", "--without-pip"] if pip_bootstrap_wheel else []),
+                 str(venv)],
                 cwd="/", env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=90, check=False,
             )
             if created.returncode != 0:
                 raise LocalBootstrapError("venv_creation_unavailable")
+            if pip_bootstrap_wheel is not None:
+                # Run pip only from the verified wheel into this temporary venv;
+                # no APT, ensurepip, global pip or package-index fallback.
+                wheel_env = dict(env, PYTHONPATH=str(pip_bootstrap_wheel),
+                                 PIP_NO_INDEX="1", PIP_CONFIG_FILE="/dev/null")
+                bootstrapped = subprocess.run(
+                    [str(venv / "bin/python"), "-B", "-m", "pip",
+                     "install", "--no-index", "--no-deps",
+                     str(pip_bootstrap_wheel)],
+                    cwd="/", env=wheel_env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=90, check=False,
+                )
+                if bootstrapped.returncode != 0:
+                    raise LocalBootstrapError("pip_wheel_bootstrap_unavailable")
             checked = subprocess.run(
                 [str(venv / "bin/python"), "-B", "-m", "pip", "--version"],
                 cwd="/", env=env, stdin=subprocess.DEVNULL,
@@ -464,6 +547,7 @@ def stage_local_runner_mcp(
     home: Path | None = None, machine_digest: str | None = None,
     runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     wheelhouse: Path | None = None,
+    pip_bootstrap_sha256: str | None = None,
     with_onboarding_status: bool = False,
 ) -> dict[str, object]:
     """Stage via the EXISTING installer; no service or control-plane activation."""
@@ -471,8 +555,9 @@ def stage_local_runner_mcp(
         raise LocalBootstrapError("explicit_plan_confirmation_required")
     plan = plan_local_stage(
         manifest_path, source_root, home=home, machine_digest=machine_digest,
-        wheelhouse=wheelhouse,
+        wheelhouse=wheelhouse, pip_bootstrap_sha256=pip_bootstrap_sha256,
     )
+    bootstrap_wheel = _pinned_pip_bootstrap_wheel(wheelhouse, pip_bootstrap_sha256)
     expected_wheelhouse_sha256 = (
         _offline_wheelhouse_sha256(wheelhouse) if wheelhouse is not None else None
     )
@@ -481,7 +566,10 @@ def stage_local_runner_mcp(
         raise LocalBootstrapError("plan_confirmation_mismatch")
 
     # No stage directories or launcher mutations before a REAL venv/pip probe.
-    _preflight_real_venv_pip()
+    if bootstrap_wheel is None:
+        _preflight_real_venv_pip()
+    else:
+        _preflight_real_venv_pip(bootstrap_wheel)
     stage_root = plan.stage_root
     parent = stage_root.parent
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -514,8 +602,14 @@ def stage_local_runner_mcp(
         environment["PIP_NO_INDEX"] = "1"
         environment["PIP_FIND_LINKS"] = str(wheelhouse)
         environment["PIP_CONFIG_FILE"] = "/dev/null"
+    if bootstrap_wheel is not None:
+        # Only the existing installer receives this already-plan-pinned wheel.
+        environment["RUNNER_MCP_PIP_BOOTSTRAP_WHEEL"] = str(bootstrap_wheel)
+        environment["RUNNER_MCP_PIP_BOOTSTRAP_SHA256"] = pip_bootstrap_sha256
     try:
         build_source = _pinned_build_copy(source_root, stage_root, plan.source_commit)
+        if bootstrap_wheel is not None:
+            _pinned_pip_bootstrap_wheel(wheelhouse, pip_bootstrap_sha256)
         result = runner(
             ["/usr/bin/bash", str(build_source / "install.sh")],
             cwd=str(build_source), env=environment,
@@ -548,6 +642,8 @@ def stage_local_runner_mcp(
             _offline_wheelhouse_sha256(wheelhouse) != expected_wheelhouse_sha256
         ):
             raise LocalBootstrapError("offline_wheelhouse_changed")
+        if bootstrap_wheel is not None:
+            _pinned_pip_bootstrap_wheel(wheelhouse, pip_bootstrap_sha256)
         _verify_source(source_root, current_manifest)
         if (machine_digest if machine_digest is not None else host_identity_digest()) != (
             current_manifest.machine_id_sha256
@@ -702,6 +798,10 @@ def main(argv: list[str] | None = None) -> int:
         if name != "diagnose":
             command.add_argument("--source", type=Path, required=True)
             command.add_argument("--wheelhouse", type=Path)
+            command.add_argument(
+                "--pip-bootstrap-sha256",
+                help="Opt-in offline ensurepip-free venv, approved pip wheel SHA-256",
+            )
         if name == "stage":
             command.add_argument("--accept-plan", required=True)
             command.add_argument(
@@ -714,7 +814,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"machine_id_sha256": host_identity_digest()}))
         elif args.action == "plan":
             plan = plan_local_stage(
-                args.manifest, args.source, wheelhouse=args.wheelhouse
+                args.manifest, args.source, wheelhouse=args.wheelhouse,
+                pip_bootstrap_sha256=args.pip_bootstrap_sha256,
             )
             print(json.dumps(plan.public_dict(), sort_keys=True))
         elif args.action == "diagnose":
@@ -723,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
             state = stage_local_runner_mcp(
                 args.manifest, args.source, accept_digest=args.accept_plan,
                 wheelhouse=args.wheelhouse,
+                pip_bootstrap_sha256=args.pip_bootstrap_sha256,
                 with_onboarding_status=args.with_onboarding_status,
             )
             print(json.dumps(state, sort_keys=True))

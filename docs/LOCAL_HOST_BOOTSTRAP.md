@@ -12,8 +12,9 @@ activates** the host.
 
 - Run only on the intended privately owned Ubuntu/Linux machine, as its
   intended *unprivileged* service user. It **refuses root**.
-- Python >=3.12, /usr/bin/git, /usr/bin/bash and venv/pip must be
-  available **before** staging. The installer performs **no apt/sudo**.
+- Python >=3.12, /usr/bin/git and /usr/bin/bash are required. Default stage
+  needs venv with pip; the optional, SHA-pinned offline wheel mode below works
+  without ensurepip. The installer performs **no apt/sudo**.
 - The local source checkout must be clean, on a full immutable commit, with
   the canonical runner-mcp GitHub origin. The preapproved SHA-256 of its
   **existing** install.sh must match.
@@ -165,6 +166,47 @@ resolution (including isolated setuptools/build requirements) on a
 matching disposable Python 3.12 Linux environment and separately confirm
 the exact original VM recovery allowance. Neither an online validation
 CI run nor a Fabric bundle proves offline guest installation.
+
+## Optional ensurepip-free first stage (#713, Python 3.12+)
+
+On a **new target with no existing stage**, if Python supports
+`python3 -m venv --copies --without-pip` but the distribution lacks
+`ensurepip`, reuse the SAME existing `plan` and `stage` tools with the
+complete owner-private wheelhouse described above. Include exactly one
+independently approved `pip-<version>-py3-none-any.whl`, version 23.2 or
+newer. The operator checks its genuine SHA-256 through an independent
+trusted source and keeps that SHA private.
+
+~~~bash
+python3 scripts/managed_host_bootstrap.py plan \
+  --manifest /PRIVATE/host-bootstrap.json --source "$PWD" \
+  --wheelhouse /PRIVATE/OWNER-ONLY-WHEELS \
+  --pip-bootstrap-sha256 EXACT_APPROVED_PIP_WHEEL_SHA256
+
+# ONLY after verifying and accepting the printed plan digest:
+python3 scripts/managed_host_bootstrap.py stage \
+  --manifest /PRIVATE/host-bootstrap.json --source "$PWD" \
+  --wheelhouse /PRIVATE/OWNER-ONLY-WHEELS \
+  --pip-bootstrap-sha256 EXACT_APPROVED_PIP_WHEEL_SHA256 \
+  --accept-plan THE_FULL_PLAN_SHA256
+~~~
+
+Both the whole wheelhouse and single pip-wheel digest enter the existing
+plan's SHA-256. A changed, missing, duplicate, too-old, symlinked or
+wrong-owner pip wheel is rejected. The real preflight creates a
+**temporary** `--without-pip` venv, installs pip from the approved wheel
+with `PYTHONPATH` and no index, verifies pip in that venv, and removes
+the temporary probe. Only after confirmation does the unchanged upstream
+`install.sh` create the separately isolated, non-serving stage, using
+the same pinned wheel and `PIP_NO_INDEX=1`; it verifies local wheel
+custody and hash independently. No global pip, APT, Python upgrade,
+network fallback, setup, new service, cron or Agent Bus is involved.
+
+**Never run this against the old failed Black stage** or a different
+host/manifest/source commit. Failure preserves the new partial stage
+for diagnosis with no automatic cleanup/retry. The successful receipt
+still means stage-only, not a loaded service, authorized relay subject
+or original-client ACK.
 
 ## Diagnose a blocked physical stage without rerunning it (RMCP-F-0030)
 

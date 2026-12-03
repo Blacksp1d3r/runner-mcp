@@ -160,8 +160,8 @@ class FabricCodingAvailabilityQualificationRunner:
                 return report("blocked", "operator_stop_active")
             return report("blocked", "operator_safety_unqualified")
         try:
-            launcher = self._validated_launcher()
-            fd = self._open_pinned_launcher(launcher)
+            launcher, expected = self._validated_launcher()
+            fd = self._open_pinned_launcher(launcher, expected)
             os.close(fd)
         except FabricCodingAvailabilityQualificationError:
             return report("wait", "fabric_launcher_unqualified")
@@ -175,14 +175,14 @@ class FabricCodingAvailabilityQualificationRunner:
         expected = _expected_case(case)
         _validate_revision(expected_revision)
         self.safety.assert_action_allowed(ActionClass.TEST)
-        launcher = self._validated_launcher()
+        launcher, expected = self._validated_launcher()
         env = self._private_environment()
 
         # Keep the already-validated executable inode open across the fixed
         # subprocess launch. The mutable ~/.local/bin symlink is NEVER exec'd.
         # pass_fds preserves this one bounded read-only descriptor for a
         # script interpreter as well as native binaries on Linux.
-        fd = self._open_pinned_launcher(launcher)
+        fd = self._open_pinned_launcher(launcher, expected)
         try:
             try:
                 completed = self._runner(
@@ -250,7 +250,7 @@ class FabricCodingAvailabilityQualificationRunner:
             and not metadata.st_mode & 0o022
         )
 
-    def _validated_launcher(self) -> Path:
+    def _validated_launcher(self) -> tuple[Path, os.stat_result]:
         launcher = self.home / ".local" / "bin" / "runner-fabric"
         slots = (
             self.home / ".local" / "state" / "runner-fabric"
@@ -310,10 +310,10 @@ class FabricCodingAvailabilityQualificationRunner:
             or not os.access(declared, os.X_OK)
         ):
             raise FabricCodingAvailabilityQualificationError(denied)
-        return declared
+        return declared, executable
 
     @staticmethod
-    def _open_pinned_launcher(launcher: Path) -> int:
+    def _open_pinned_launcher(launcher: Path, expected: os.stat_result) -> int:
         denied = "fabric_coding_availability_qualification_launcher_unmanaged"
         # /proc/self/fd is a Linux-only local inode binding. On a platform
         # without it, do not fall back to an unpinned path or generic shell.
@@ -330,6 +330,12 @@ class FabricCodingAvailabilityQualificationRunner:
                     or info.st_uid not in (0, os.geteuid())
                     or info.st_nlink != 1 or info.st_mode & 0o022
                     or not info.st_mode & 0o111
+                    # A different valid file may be renamed over the target
+                    # after source validation but before os.open(). Never
+                    # execute a substituted inode or changed source bytes.
+                    or (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    != (expected.st_dev, expected.st_ino, expected.st_size,
+                        expected.st_mtime_ns)
                     or os.readlink(f"/proc/self/fd/{fd}") != str(launcher)
                 ):
                     raise FabricCodingAvailabilityQualificationError(denied)

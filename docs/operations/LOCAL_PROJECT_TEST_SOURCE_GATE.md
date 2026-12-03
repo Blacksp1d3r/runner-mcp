@@ -143,3 +143,18 @@ part of this implementation. The original owner branch is retained for
 historical provenance. The source-only integration candidate is proposed
 against current main independently of F26 Gate 0. Merging this module does
 NOT enable local test execution or any guest, F18 lease or original ACK.
+
+## Exacte bronrelease- en CI-admissie
+
+Deze bronintegratie volgt op de afgeronde Q7-bronrelease 0.1.237;
+de nieuwe, niet-uitvoerende inspectiemodule reserveert 0.1.238 in alle vier
+bestaande release-metadatabasebestanden. Het originele bron- en testobject
+blijft byte-identiek met de eerder geïsoleerd geteste #1062-module.
+
+De bestaande Ubuntu-kwalificatie gebruikt de exacte PR-mergeouders uit
+het oorspronkelijke pull-request-event. Bij een verouderde basis-SHA wordt
+de voorganger-naar-kandidaat-upgrade terecht geweigerd. Gebruik dan een nieuw
+PR-synchronize-event na het vastzetten van de werkelijk actuele main-basis;
+hergebruik geen oude run om een ontbrekende bron-/rollbackherkomst te omzeilen.
+Een geslaagde installatieproef op een tijdelijke CI-machine is geen live
+installatie, F26-gastattestatie, uitvoeringsrecht of originele requester-ACK.

@@ -1,3 +1,10 @@
+## 0.1.237 — #672 Q7 managed launcher inode custody (SOURCE ONLY)
+
+- Keep the existing fixed Q7 coding-availability command and output contract, but execute the validated Linux managed launcher from a regular, pinned read-only file descriptor instead of its mutable symlink pathname.
+- Require the fixed private managed slots and revision subdirectories to be real directories, owned by root/active owner with no group/other writes; refuse slots/revision symlink redirects, non-regular or hard-linked launcher targets, untrusted target ownership and writable executable permissions.
+- Deny on unsupported /proc-fd, changed inode/target, unavailable executable or untrusted runtime; never fall back to caller paths, generic shell, extra service or alternate transport.
+- Add source-only deterministic symlink-retarget, actual isolated /bin/sh entrypoint, slot alias, writable target, hardlink, Python symlink RuntimeError and no-dispatch negative regressions. Independent Q7 physical source/credentials/rollback and original requester result/ACK are NOT granted.
+
 ## 0.1.236 — #713 optional offline pipless first-host bootstrap (SOURCE ONLY)
 
 - Extend the EXISTING operator-attended `managed_host_bootstrap.py` / `install.sh` with an **opt-in** Python 3.12 venv `--copies --without-pip` route for hosts with no ensurepip, using a local operator-approved pip wheel. Default venv/pip behavior remains unchanged.

@@ -908,7 +908,7 @@ def test_pipless_plan_requires_independent_pin_and_existing_wheelhouse(
     pinned_pip_wheel: tuple[Path, str],
 ) -> None:
     wheel, sha = pinned_pip_wheel
-    kwargs = dict(home=tmp_path / "home", machine_digest="a" * 64)
+    kwargs = {"home": tmp_path / "home", "machine_digest": "a" * 64}
     with pytest.raises(bootstrap.LocalBootstrapError, match="pip_bootstrap_pin_invalid"):
         bootstrap.plan_local_stage(manifest, source[0], pip_bootstrap_sha256=sha, **kwargs)
     with pytest.raises(bootstrap.LocalBootstrapError, match="pip_bootstrap_digest_mismatch"):

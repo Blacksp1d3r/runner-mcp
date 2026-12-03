@@ -24,3 +24,41 @@ Het bestaande AF227 D1 Native Normal-algoritme maakt deze tweede harde link **be
 De fysieke link-classificatie met twee snapshots is **PASS**; beschermde wijzigingen **GEEN**; upgrade **NIET** toegestaan. Een nieuwe, privé uitgewerkte D1-receipt-readonlycontrole heeft **20/20 synthetische tests PASS**, maar is **niet** op de originele service uitgevoerd. First-party verbonden Runner-MCP blijft 0.1.232; 0.1.235 is alleen bron/CI-kandidaat. Niet dezelfde vorige diagnose opnieuw draaien.
 
 Relevante bewijzen: [Runner-MCP #341 oorspronkelijke classificatie](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7365365612), [bestaande D1 Native source map](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7365411958), [nieuwe read-only bronproef en CI-artefact](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7365483200), [AF227 D1-bevestiging](https://github.com/Blacksp1d3r/AIfordable/issues/227#issuecomment-7365366273).
+
+
+## Derde diagnosefout: ontoegankelijkheidstest vóór de juiste servicegebruiker
+
+De eerste afzonderlijke AF227 D1 Native-receiptproef op 3 december stopte met
+`IIT_D1_NATIVE_WRAPPER_REMOTE_EXIT_CODE=2` zonder een `IIT_D1_NATIVE_STOP=`-categorie.
+Een onafhankelijke uitsluitend lezende controle op de juiste oorspronkelijke
+host, als normale operator UID1000, bevestigde dat de bestaande beschermde
+service-home van UID1001 mode **0750** heeft. De normale operator heeft daarom
+géén zoektoegang tot de private Python-interpreter van de service.
+
+**Eigen fout in het privé operatorscript:** de shell testte de uitvoerbaarheid
+van die owner-private interpreter met `[ -x PRIVATE_INTERPRETER ] || exit 2`
+**vóór** het bestaande toegelaten `sudo -H -u SERVICE_OWNER`-commando.
+Het resultaat was dus een voorafgaande false refusal, géén AF227 Native
+receipt-fout, geen SQL-incident en geen grond voor minder strenge rechten.
+Het daadwerkelijke Python Native-diagnoseprogramma is bij die poging niet
+bereikt; ook de UID1001-receipts werden niet gelezen.
+
+**Gericht herstel:** verwijder uitsluitend de operator-UID-gebonden
+pre-sudo-uitvoerbaarheidstest. Laat het onveranderde, exacte originele
+gehashte Python-script onder de **bestaande** sudo-eigenaarsgrens uitvoeren,
+zonder toestemming of rechten te veranderen. De bestaande bron-SHA-
+controle, bestandsoverdracht met tijdelijke cleanup, juiste host/UID,
+Native-authenticiteit, fail-closed readback en **geen updatevrijgave** blijven.
+Laat `sudo` nooit omzeilen, schakel de check op Native-receipts nooit uit.
+
+**FIX1-bewijs:** Python-bron identiek SHA256
+`3137328e7f9ebef336a8e705eedcbc7df94e1067cc7cb6fcc02ce2f90bb2bbcd`;
+nieuwe private ZIP SHA256
+`5163439e101f12b5fdcce4121225b1eaad0381d86a8c4ba7bd291e2c545d5505`;
+20/20 oorspronkelijke synthetische Native-tests PASS, 11/11 vaste
+wrapperregressiechecks PASS, ZIP CRC/manifest PASS. Windows PowerShell 5
+parserproef van de exact beoogde verwijdering in geheugen PASS, zonder
+bestandswijziging. **De daadwerkelijke nieuwe UID1001-executie is nog niet
+bewezen**; alleen nieuwe fysieke, interactieve readback kan die stap bevestigen.
+Geen beschermde serverbestanden, API/SQL-services of configuratie zijn
+gewijzigd. De oorspronkelijke Normal-herstelhardlink blijft onaangeroerd.

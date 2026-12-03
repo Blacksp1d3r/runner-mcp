@@ -1115,8 +1115,7 @@ def test_existing_install_sh_pipless_branch_on_real_isolated_linux(
     installed = subprocess.run(
         ["/usr/bin/bash", str(Path(__file__).resolve().parents[1] / "install.sh")],
         cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=90, check=False,
+        capture_output=True, timeout=90, check=False,
     )
     assert installed.returncode != 0
     assert not (launcher_dir / "runner-mcp").exists()

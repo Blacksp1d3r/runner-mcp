@@ -112,3 +112,17 @@ moment van documenteren. F35 authentieke operationele fase/SQL-ACK,
 actief API-proces, Runner-MCP zes rollen en upgrade-/hersteltoelating
 blijven onderscheiden bewijsketens. Geen API/SQL/Native-bestanden,
 diensten of herstelankers gewijzigd.
+
+## Vijfde diagnosefout: rendered systemd-unit ≠ originele AF227-brontemplate
+
+**Werkelijke originele FIX2-poging:** UID1001 Python weigerde met `IIT_D1_NATIVE_STOP=UNITPROFILEREVIEWSTOP`, `UPGRADE_AUTHORIZED=NO`, `PROTECTED_CHANGES=NONE`. De concrete root cause is opnieuw de **eigen inspectiecode**, niet een bewezen defecte native receipt of SQL-relay.
+
+FIX2 valideerde de gerenderde V9 API-user-unit tegen `ORIGINAL_SHA`, maar gaf die vervolgens rechtstreeks als `unit_template` aan `D1NativeFiles.for_original_owner(original_bytes)`. De bestaande AF227 D1-native actor verwacht juist de afzonderlijke oorspronkelijke AF227 **Git-source template** met twee `@@PINNED_API_EXECUTABLE@@`-plaatsaanduidingen, waarna hij zelf immutable Held/Ready/Normal-profielen rendert. F35's succesvolle originale owner-scope gebruikt voor exact die scheiding `_original_profile_template(rendered_unit)` in `f35_d1_original_manual_owner.py`: valideer eerst de actieve originele V9-unit, daarna de **andere** AF227-template (Git blob `64c60a543c073a8168a954041d0e509797a31230`).
+
+Een extra originele UID1000 read-only AST-extractie van de bestaande F35-owner-bron bevestigde één statische bron-template van **1972 bytes**, SHA256 `fe4cb4ed2d5568c731b979a3b138f5fa821a7eb13ae0c70dc02b9db38b9c8d53`, Git blob exact `64c60a...`; geen template-bytes, private hosts of gegevens worden in openbare documentatie gedeeld.
+
+**FIX3:** geen nieuwe renderer en geen F35-effect. De inspectie behoudt de oorspronkelijke owner sudo, API-manager, live originele V9 unit digest, de vijf exact gepinde AF227-staged-bronmodules en Native-custody dubbele readback. Leest daarnaast uit **de reeds bestaande F35-owner-stage** uitsluitend één letterlijke `_ORIGINAL_API_PROFILE_SOURCE` via Python AST, zonder de F35-file te importeren of uit te voeren. Controleert oorspronkelijke F35-source root, UID1001, nlink1, stat-stabiliteit en niet-groepsschrijfbaar, de 1972 bytes en exact SHA256, plus de bestaande AF227 `verify_original_unit_source`, voordat hij de echte `D1NativeFiles.for_original_owner(template)` aanroept. Elke afwijking blijft STOP, geen fallback, geen rechteruiming.
+
+**Bewijs:** FIX3-private Python SHA256 `e68e9e66045b42531213d48bb535ee0d206d5cc9769bc8223639ab9a0f23f951`; ZIP SHA256 `254aedc564aa85610040381341644f3cdcbc459993983d79617fcb6734037b46`; **45/45** offline tests PASS, SHA-manifest/ZIP CRC PASS, echte Windows PowerShell 5.1 AST parser PASS (alleen geheugen). Afzonderlijke hermetische integratie op `aifordable-lab`: **vijf originele SHA-pinned AF227 #1074 Python-modules** + exacte F35 #2608 brontemplate, echte first-party `D1NativeFiles`-constructor en de drie Held/Ready/Normal D1-SHA256/Restart-policyvoorwaarden PASS zonder geïnstalleerde wijzigingen. De zes aangemaakte eigen tijdelijke labbronbestanden zijn veilig geïdentificeerd en verwijderd.
+
+**Nog niet bewezen:** werkelijke fysieke FIX3-readback onder oorspronkelijke UID1001. De originele D1-ontvangstbewijzen, manager/six-role, authentieke F35 issuer/SQL/ACK, lease/fence, terugzetbewijs en release .235 blijven afzonderlijke toelatingsvoorwaarden. Het eerdere vijfde F35 N→SQL→ACK/CI mag niet opnieuw worden uitgevoerd. Geen oorspronkelijke API, SQL, Fabric, systemd, Normal anchor of rechten gewijzigd.

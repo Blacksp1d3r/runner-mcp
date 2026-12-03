@@ -552,3 +552,43 @@ def test_q7_relative_managed_launcher_target_preserves_fixed_interface(
     )
     assert len(calls) == 1
 
+
+
+def test_q7_target_inodeswap_between_validation_and_open_is_denied(
+    tmp_path: Path,
+) -> None:
+    home = _managed_home(tmp_path)
+    target = (
+        home / ".local/state/runner-fabric/control-plane-update/slots"
+        / ("a" * 40) / "runner-fabric"
+    )
+    old_target = target.with_name("runner-fabric-preserved")
+    calls = []
+    selected = FabricCodingAvailabilityQualificationRunner(
+        safety=_safety(tmp_path),
+        environment=_Q7_ENV,
+        home=home,
+        runner=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    real_open = selected._open_pinned_launcher
+    swaps = 0
+
+    def replacement(path, metadata):
+        nonlocal swaps
+        swaps += 1
+        assert path == target
+        assert metadata.st_ino == target.stat().st_ino
+        target.rename(old_target)
+        target.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        target.chmod(0o700)
+        return real_open(path, metadata)
+
+    selected._open_pinned_launcher = replacement
+    with pytest.raises(
+        FabricCodingAvailabilityQualificationError, match="launcher_unmanaged",
+    ):
+        selected.run("unsafe-billing-configuration", "b" * 40)
+    assert swaps == 1
+    assert old_target.exists()
+    assert calls == []
+

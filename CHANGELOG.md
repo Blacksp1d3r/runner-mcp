@@ -1,3 +1,9 @@
+## 0.1.239 — #951 minimal registered-self-process fact candidate (SOURCE ONLY)
+
+- Reuse the EXISTING host platform contract and registered self-process observer for a strictly local, read-only candidate for only runtime.process_generation; no new collector, authoritative AIfordable fact envelope, public tool, scheduler or issuer.
+- Return UNSUPPORTED on Windows/unknown hosts and unavailable adapters, UNKNOWN for forged project/service/source/generation, and explicit PARTIAL on a missing optional netns inode. Even OBSERVED cannot assert host identity, loaded wheel, F10 publish or durable requester ACK.
+- Synthetic Linux/Windows/unsupported/malformed/error tests, no new dependencies, remote work, installation, service change or external Q7/Fabric call.
+
 ## 0.1.237 — #672 Q7 managed launcher inode custody (SOURCE ONLY)
 
 - Keep the existing fixed Q7 coding-availability command and output contract, but execute the validated Linux managed launcher from a regular, pinned read-only file descriptor instead of its mutable symlink pathname.

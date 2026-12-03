@@ -69,9 +69,20 @@ F34-opslagactivatie.
 Runner-MCP/IIT #431 bezit de eerste éénbron-AIfordable-proef en opslagvoorbereiding;
 de centrale infrastructuurregistratie blijft bij AIfordable #428.
 Runner-Fabric I4 behoudt zijn eigen back-up- en herstelbeleid. F34 is
-stopgezet als IIT-opslagtraject. De geselecteerde SSD is niet
-gekwalificeerd voor een fysieke IIT-proef; deze bronproeven vormen
-geen montage-, schrijf-, installatie- of activatietoelating.
+stopgezet als IIT-opslagtraject. **Historische vaststelling op het moment van deze bronproef:** de SSD was toen
+nog niet gekwalificeerd en de bronproeven verleenden op zichzelf geen
+montage-, schrijf-, installatie- of activatiebevoegdheid.
+
+**Latere afzonderlijke fysieke acceptatie (2–3 december 2026):** na eigen
+hardware-/gastidentiteit-, scope- en herstelcontroles is één nieuwe begrensde
+AIfordable-only SSD-spiegel daadwerkelijk gesynchroniseerd en vanuit een bundle
+op een afzonderlijke tijdelijke locatie hersteld; alle Git-referenties en de
+integriteit kwamen overeen. Een geïnjecteerde synchronisatiefout behield de
+laatst geldige spiegel en een gewone retry slaagde. De oorspronkelijke les
+blijft gelden: `git bundle verify` alleen is geen herstelacceptatie.
+De lokale Git-bundle is evenmin een fysiek onafhankelijke I4-back-up.
+Herstartbestendigheid van host en gast is apart en nog **NIET GETEST**.
+Zie ook [het operationele bewijs in IIT #431](https://github.com/Blacksp1d3r/runner-mcp/issues/431#issuecomment-7359299280).
 
 Zie [IIT #431](https://github.com/Blacksp1d3r/runner-mcp/issues/431)
 en de bronkwalificatie in [PR #1120](https://github.com/Blacksp1d3r/runner-mcp/pull/1120).

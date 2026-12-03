@@ -1081,3 +1081,51 @@ def test_pipless_preflight_failed_bootstrap_stops_without_stage(
         _REAL_PREFLIGHT(wheel)
     assert len(failures) == 2
 
+
+
+@pytest.mark.parametrize("correct_pin", [True, False])
+def test_existing_install_sh_pipless_branch_on_real_isolated_linux(
+    tmp_path: Path, correct_pin: bool,
+) -> None:
+    """No third-party install: a dummy pip wheel must fail before packaging."""
+    wheelhouse = tmp_path / "private-wheels"
+    wheelhouse.mkdir(mode=0o700)
+    wheel = wheelhouse / "pip-25.3-py3-none-any.whl"
+    wheel.write_bytes(b"synthetic-not-an-actual-wheel")
+    wheel.chmod(0o600)
+    correct_sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    pin = correct_sha if correct_pin else "f" * 64
+    root = tmp_path / "stage-runtime"
+    launcher_dir = tmp_path / "stage-bin"
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "RUNNER_MCP_PYTHON": sys.executable,
+        "RUNNER_MCP_INSTALL_ROOT": str(root),
+        "RUNNER_MCP_BIN_DIR": str(launcher_dir),
+        "RUNNER_MCP_PIP_BOOTSTRAP_WHEEL": str(wheel),
+        "RUNNER_MCP_PIP_BOOTSTRAP_SHA256": pin,
+        "PIP_NO_INDEX": "1",
+        "PIP_FIND_LINKS": str(wheelhouse),
+        "PIP_CONFIG_FILE": "/dev/null",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_NO_INPUT": "1",
+        "PIP_NO_CACHE_DIR": "1",
+    }
+    installed = subprocess.run(
+        ["/usr/bin/bash", str(Path(__file__).resolve().parents[1] / "install.sh")],
+        cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=90, check=False,
+    )
+    assert installed.returncode != 0
+    assert not (launcher_dir / "runner-mcp").exists()
+    if correct_pin:
+        # Valid custody lets an ensurepip-free venv be created. The deliberately
+        # invalid fake wheel must then STOP without pip or package install.
+        assert b"Bootstrapping pinned pip entirely offline" in installed.stdout
+        assert (root / "venv" / "pyvenv.cfg").is_file()
+        assert b"offline pip wheel bootstrap" in installed.stderr
+    else:
+        assert b"local pip wheel custody or SHA-256 proof failed" in installed.stderr
+        assert not (root / "venv").exists()

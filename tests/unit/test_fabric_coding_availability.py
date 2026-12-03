@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -88,6 +89,13 @@ def test_qualification_invokes_only_fixed_managed_command(
     calls = []
 
     def fake_run(command, **kwargs):
+        assert command[0].startswith("/proc/self/fd/")
+        fd = int(command[0].removeprefix("/proc/self/fd/"))
+        assert kwargs["pass_fds"] == (fd,)
+        assert os.readlink(command[0]) == str(
+            home / ".local/state/runner-fabric/control-plane-update/slots"
+            / ("a" * 40) / "runner-fabric"
+        )
         calls.append((command, kwargs))
         return subprocess.CompletedProcess(
             command,
@@ -109,12 +117,8 @@ def test_qualification_invokes_only_fixed_managed_command(
     assert result["assignment_requests"] == 1
     assert result["workspace_clean"] is True
     command, kwargs = calls[0]
-    assert command == [
-        str(home / ".local/bin/runner-fabric"),
-        "coding-agent-availability-qualify",
-        case,
-        revision,
-    ]
+    assert command[0].startswith("/proc/self/fd/")
+    assert command[1:] == ["coding-agent-availability-qualify", case, revision]
     assert kwargs["shell"] is False
     assert kwargs["cwd"] == "/"
     assert kwargs["timeout"] == 300
@@ -379,3 +383,130 @@ def test_launcher_outside_managed_slots_refuses_execution(
     ):
         runner.run("unsafe-billing-configuration", "c" * 40)
     assert calls == []
+
+
+def _run_is_denied_without_dispatch(home: Path, tmp_path: Path) -> None:
+    calls: list[object] = []
+    selected = FabricCodingAvailabilityQualificationRunner(
+        safety=_safety(tmp_path),
+        environment=_Q7_ENV,
+        home=home,
+        runner=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    assert selected.preflight()["reason_code"] == "fabric_launcher_unqualified"
+    with pytest.raises(
+        FabricCodingAvailabilityQualificationError, match="launcher_unmanaged",
+    ):
+        selected.run("unsafe-billing-configuration", "b" * 40)
+    assert calls == []
+
+
+@pytest.mark.parametrize("kind", ["slots_alias", "revision_alias", "slots_world_writable"])
+def test_q7_managed_slot_boundary_never_accepts_redirect(
+    tmp_path: Path, kind: str,
+) -> None:
+    home = _managed_home(tmp_path)
+    slots = home / ".local/state/runner-fabric/control-plane-update/slots"
+    revision = "a" * 40
+    launcher = home / ".local/bin/runner-fabric"
+    if kind == "slots_alias":
+        actual = slots.with_name("slots-real")
+        slots.rename(actual)
+        slots.symlink_to(actual, target_is_directory=True)
+    elif kind == "revision_alias":
+        current = slots / revision
+        actual = slots / "source-real"
+        current.rename(actual)
+        current.symlink_to(actual, target_is_directory=True)
+    else:
+        slots.chmod(0o777)
+    _run_is_denied_without_dispatch(home, tmp_path)
+    assert launcher.is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["world_writable", "directory", "hardlink"])
+def test_q7_managed_target_metadata_denied_before_runner(
+    tmp_path: Path, kind: str,
+) -> None:
+    home = _managed_home(tmp_path)
+    target = (
+        home / ".local/state/runner-fabric/control-plane-update/slots"
+        / ("a" * 40) / "runner-fabric"
+    )
+    if kind == "world_writable":
+        target.chmod(0o777)
+    elif kind == "directory":
+        target.unlink()
+        target.mkdir()
+    else:
+        duplicate = target.with_name("runner-fabric-backup")
+        duplicate.hardlink_to(target)
+    _run_is_denied_without_dispatch(home, tmp_path)
+
+
+def test_q7_launcher_symlink_swap_does_not_change_actual_executable(
+    tmp_path: Path,
+) -> None:
+    """The original shell script is exec'd from a pinned file descriptor.
+
+    This is a disposable local script with synthetic, public output only.
+    No provider, network request, model call or managed service is run.
+    """
+    home = _managed_home(tmp_path)
+    launcher = home / ".local/bin/runner-fabric"
+    target = (
+        home / ".local/state/runner-fabric/control-plane-update/slots"
+        / ("a" * 40) / "runner-fabric"
+    )
+    case, revision = "provider-temporarily-unavailable", "b" * 40
+    expected = _payload(case, revision)
+    target.write_text(
+        "#!/bin/sh\nprintf '%s\\n' '" + json.dumps(expected) + "'\n",
+        encoding="utf-8",
+    )
+    target.chmod(0o700)
+    wrong = tmp_path / "outside"
+    marker = tmp_path / "wrong-executed"
+    wrong.write_text(
+        "#!/bin/sh\n" + f"touch '{marker}'\nexit 9\n", encoding="utf-8",
+    )
+    wrong.chmod(0o700)
+    launched: list[object] = []
+
+    def swapped_launcher(command, **kwargs):
+        assert command[0].startswith("/proc/self/fd/")
+        assert len(kwargs["pass_fds"]) == 1
+        fd = kwargs["pass_fds"][0]
+        assert os.readlink(command[0]) == str(target)
+        assert os.fstat(fd).st_ino == target.stat().st_ino
+        launcher.unlink()
+        launcher.symlink_to(wrong)
+        launched.append(command)
+        return subprocess.run(command, **kwargs)
+
+    selected = FabricCodingAvailabilityQualificationRunner(
+        safety=_safety(tmp_path),
+        environment=_Q7_ENV,
+        home=home,
+        runner=swapped_launcher,
+    )
+    assert selected.run(case, revision) == expected
+    assert len(launched) == 1
+    assert not marker.exists()
+
+
+def test_q7_forced_python_resolve_runtime_error_is_categorically_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = _managed_home(tmp_path)
+    launcher = home / ".local/bin/runner-fabric"
+    ordinary_resolve = Path.resolve
+
+    def broken_resolve(path, *args, **kwargs):
+        if path == launcher:
+            raise RuntimeError("synthetic symbolic link loop")
+        return ordinary_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", broken_resolve)
+    _run_is_denied_without_dispatch(home, tmp_path)
+

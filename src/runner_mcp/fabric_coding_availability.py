@@ -175,14 +175,14 @@ class FabricCodingAvailabilityQualificationRunner:
         expected = _expected_case(case)
         _validate_revision(expected_revision)
         self.safety.assert_action_allowed(ActionClass.TEST)
-        launcher, expected = self._validated_launcher()
+        launcher, launcher_stat = self._validated_launcher()
         env = self._private_environment()
 
         # Keep the already-validated executable inode open across the fixed
         # subprocess launch. The mutable ~/.local/bin symlink is NEVER exec'd.
         # pass_fds preserves this one bounded read-only descriptor for a
         # script interpreter as well as native binaries on Linux.
-        fd = self._open_pinned_launcher(launcher, expected)
+        fd = self._open_pinned_launcher(launcher, launcher_stat)
         try:
             try:
                 completed = self._runner(

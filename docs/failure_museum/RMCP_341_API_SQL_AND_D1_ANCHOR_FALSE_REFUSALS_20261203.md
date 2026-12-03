@@ -62,3 +62,53 @@ bestandswijziging. **De daadwerkelijke nieuwe UID1001-executie is nog niet
 bewezen**; alleen nieuwe fysieke, interactieve readback kan die stap bevestigen.
 Geen beschermde serverbestanden, API/SQL-services of configuratie zijn
 gewijzigd. De oorspronkelijke Normal-herstelhardlink blijft onaangeroerd.
+
+## Vierde diagnosefout: D1 API-serving interpreter is niet de AF227 Native-bron
+
+De interactieve eigenaarspoging met FIX1 bereikte daadwerkelijk UID1001,
+maar stopte met `IIT_D1_NATIVE_STOP=MODULENOTFOUNDERROR`. De privé
+diagnosecode rapporteerde toen alleen de exceptieklasse, niet de exacte
+ontbrekende modulenaam. **Er is dus geen bewijs uit deze uitvoer alleen
+welke import mislukte**; verdere broncontrole vernauwde de oorzaak.
+
+De FIX1-diagnose importeerde `aifordable_api.af227_d1_native` vanuit
+de vaste Python-omgeving van de oorspronkelijke D1 API-serving-release
+`d1d3491368c810cdb676079c1b2bbe17408aa70b`. Een exacte
+GitHub-bronvergelijking bevestigde dat `af227_d1_native.py` **niet**
+bestaat op die D1-revisie; het oudere `af227_e8_native_files.py` bestaat
+daar wel. Dit is dus de verkeerde **importbron voor de afzonderlijke
+AF227 Native-operator**, niet bewezen ontbreken van de draaiende API,
+Native Normal-fase of database.
+
+De eerste-partij D1 Native-actor bevindt zich afzonderlijk in de bestaande,
+eerder door F35 gebruikte private voorbereide bronset van AF227.
+De bijbehorende bron is volledig opgenomen in AIfordable
+[PR #1074](https://github.com/Blacksp1d3r/AIfordable/pull/1074)
+(merge `6cbe826b24c7fcad0222673d2e1efcc0f888d21b`).
+De originele F35-code voegt de bestaande Native-prepared root **bewust**
+aan zijn individuele Python `sys.path` toe, samen met de gepinde
+Runner-MCP/F35-code, zonder de oudere API-serving wheel te vervangen.
+Dat werkte al bij het daadwerkelijke F35 N/SQL/ACK-traject; herhaal
+**geen** N/ACK/CI-restauratie om een onafhankelijke diagnose te repareren.
+
+**Gerichte FIX2:** behoud de ouderlijke sudo-grens, originele API-
+interpreter en alle disk-CAS/receipt-observaties. Verifieer in de eigen
+niet-draaiende controle eerst **vijf exacte AF227 #1074-bronbestanden**
+op SHA256, UID1001, ongewijzigde stat, niet-schrijfbare groep/anderen
+en veilige bronpaden. Voeg alleen in dat tijdelijke Python-proces
+de bestaande F35-native-bronlocatie toe vóór een eigen import;
+installeer niets, maak geen tweede native engine en pas geen
+serviceomgeving aan. Zonder volledige bronmatch: **STOP**, geen fallback.
+
+**FIX2-bewijs:** lokale hermetische tests **30/30 PASS** (oorspronkelijke
+20 plus 10 nieuwe bron-/importbeperkingen), SHA/ZIP CRC en manifest
+PASS, Windows PowerShell 5-parserproef PASS zonder lokale schrijfacties.
+Private Python SHA256
+`6033c645152b40379e3c93604c1bad2f8cfc235bae2aa340ff2b686de5cb02fd`;
+private FIX2 ZIP SHA256
+`49b7617f90e6673f6aba5ffa7bbf5dad57cce094580589fffc81c10bfa72b3cc`.
+**Geen fysieke FIX2-Native ontvangstbewijs-readback uitgevoerd** op het
+moment van documenteren. F35 authentieke operationele fase/SQL-ACK,
+actief API-proces, Runner-MCP zes rollen en upgrade-/hersteltoelating
+blijven onderscheiden bewijsketens. Geen API/SQL/Native-bestanden,
+diensten of herstelankers gewijzigd.

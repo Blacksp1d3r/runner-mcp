@@ -75,6 +75,83 @@ fi
 mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
 chmod 700 "$INSTALL_ROOT"
 
+
+# Opt-in only: pip arrives as a SHA-256-approved LOCAL wheel and is installed
+# into the new isolated venv. Default install continues to use ensurepip.
+PIP_BOOTSTRAP_WHEEL=""
+PIP_BOOTSTRAP_SHA256=""
+if [[ -v RUNNER_MCP_PIP_BOOTSTRAP_WHEEL ]]; then
+  PIP_BOOTSTRAP_WHEEL="$RUNNER_MCP_PIP_BOOTSTRAP_WHEEL"
+fi
+if [[ -v RUNNER_MCP_PIP_BOOTSTRAP_SHA256 ]]; then
+  PIP_BOOTSTRAP_SHA256="$RUNNER_MCP_PIP_BOOTSTRAP_SHA256"
+fi
+if [[ -n "$PIP_BOOTSTRAP_WHEEL" || -n "$PIP_BOOTSTRAP_SHA256" ]]; then
+  if [[ -z "$PIP_BOOTSTRAP_WHEEL" || -z "$PIP_BOOTSTRAP_SHA256" ||
+        ! -v PIP_NO_INDEX || "$PIP_NO_INDEX" != "1" ||
+        ! -v PIP_FIND_LINKS || ! -v PIP_CONFIG_FILE ||
+        "$PIP_CONFIG_FILE" != "/dev/null" ]]; then
+    echo "Error: offline pip bootstrap requires exact wheel, SHA-256 and no-index wheelhouse." >&2
+    exit 1
+  fi
+  if ! "$PYTHON_BIN" -I - "$PIP_BOOTSTRAP_WHEEL" "$PIP_BOOTSTRAP_SHA256" "$PIP_FIND_LINKS" <<'PY'
+import hashlib
+import os
+import pathlib
+import re
+import stat
+import sys
+
+wheel = pathlib.Path(sys.argv[1])
+expected = sys.argv[2]
+wheelhouse = pathlib.Path(sys.argv[3])
+name = re.fullmatch(r"pip-(\d+)\.(\d+)(?:\.(\d+))?-py3-none-any\.whl", wheel.name)
+if (
+    not name or (int(name[1]), int(name[2])) < (23, 2)
+    or not re.fullmatch(r"[0-9a-f]{64}", expected)
+    or not wheel.is_absolute() or not wheelhouse.is_absolute()
+    or wheel.parent != wheelhouse or not wheelhouse.is_dir()
+):
+    raise SystemExit(2)
+for candidate in (wheelhouse, wheel):
+    current = pathlib.Path(candidate.anchor)
+    for part in candidate.parts[1:]:
+        current = current / part
+        if current.is_symlink():
+            raise SystemExit(2)
+dir_info = wheelhouse.lstat()
+file_info = wheel.lstat()
+if (
+    not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.geteuid()
+    or dir_info.st_mode & 0o077
+    or not stat.S_ISREG(file_info.st_mode) or file_info.st_uid != os.geteuid()
+    or file_info.st_mode & 0o077 or file_info.st_nlink != 1
+    or not 0 < file_info.st_size <= 128 * 1024 * 1024
+):
+    raise SystemExit(2)
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(wheel, flags)
+with os.fdopen(fd, "rb") as stream:
+    first = os.fstat(stream.fileno())
+    if (first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns) != (
+        file_info.st_dev, file_info.st_ino, file_info.st_size, file_info.st_mtime_ns
+    ):
+        raise SystemExit(2)
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(65536), b""):
+        digest.update(chunk)
+    last = os.fstat(stream.fileno())
+    if (last.st_size, last.st_mtime_ns) != (first.st_size, first.st_mtime_ns):
+        raise SystemExit(2)
+if digest.hexdigest() != expected:
+    raise SystemExit(2)
+PY
+  then
+    echo "Error: local pip wheel custody or SHA-256 proof failed." >&2
+    exit 1
+  fi
+fi
+
 echo "Checking Python venv support..."
 if ! "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
   echo "Error: Python venv support is required." >&2
@@ -83,14 +160,31 @@ if ! "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
 fi
 
 echo "Creating isolated Python environment..."
-if ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
+if [[ -n "$PIP_BOOTSTRAP_WHEEL" ]]; then
+  if ! "$PYTHON_BIN" -I -m venv --copies --without-pip "$VENV_DIR"; then
+    echo "Error: the isolated ensurepip-free venv could not be created." >&2
+    exit 1
+  fi
+  echo "Bootstrapping pinned pip entirely offline..."
+  set +e
+  PYTHONPATH="$PIP_BOOTSTRAP_WHEEL" PIP_NO_INDEX=1 PIP_CONFIG_FILE=/dev/null \
+    "$TIMEOUT_BIN" --signal=TERM --kill-after=10s "${PIP_INSTALL_TIMEOUT_SECONDS}s" \
+    "$VENV_DIR/bin/python" -B -m pip install --no-index --no-deps \
+    --disable-pip-version-check --no-input "$PIP_BOOTSTRAP_WHEEL"
+  BOOTSTRAP_RC=$?
+  set -e
+  if (( BOOTSTRAP_RC != 0 )); then
+    report_bounded_failure "offline pip wheel bootstrap" "$BOOTSTRAP_RC" "$PIP_INSTALL_TIMEOUT_SECONDS"
+    exit 1
+  fi
+elif ! "$PYTHON_BIN" -m venv "$VENV_DIR"; then
   echo "Error: could not create the Python virtual environment." >&2
   echo "Install venv support for this Python 3.12+ interpreter (for Debian/Ubuntu, typically python3-venv)." >&2
   exit 1
 fi
 
 echo "Checking isolated installer runtime..."
-PIP_VERSION_OUTPUT="$("$VENV_DIR/bin/python" -m pip --version 2>/dev/null || true)"
+PIP_VERSION_OUTPUT="$(PYTHONPATH="" PYTHONNOUSERSITE=1 "$VENV_DIR/bin/python" -m pip --version 2>/dev/null || true)"
 if [[ ! "$PIP_VERSION_OUTPUT" =~ ^pip[[:space:]]+([0-9]+)\.([0-9]+)(\.([0-9]+))?([[:space:]]|$) ]]; then
   echo "Error: pip is unavailable or its version could not be verified in the isolated Python environment." >&2
   exit 1

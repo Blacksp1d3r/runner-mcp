@@ -277,21 +277,29 @@ class FabricCodingAvailabilityQualificationRunner:
         if any(not self._trusted_directory(path) for path in parents):
             raise FabricCodingAvailabilityQualificationError(denied)
         try:
+            # First inspect the LEXICAL symlink destination without resolving
+            # any component. Checking only launcher.resolve() hid redirects
+            # from e.g. slots/<revision> to a different directory in slots.
+            selected = launcher.readlink()
+            declared = Path(os.path.normpath(str(
+                selected if selected.is_absolute()
+                else launcher.parent / selected
+            )))
             resolved = launcher.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
             raise FabricCodingAvailabilityQualificationError(denied) from exc
-        if not resolved.is_relative_to(slots):
+        if not declared.is_relative_to(slots) or resolved != declared:
             raise FabricCodingAvailabilityQualificationError(denied)
-        # Slot/revision subdirectories are also fixed owner-controlled,
-        # ordinary directories. In particular a revision may not be a link.
-        relative = resolved.relative_to(slots)
+        # Every component of the ORIGINAL selected pathname must be a
+        # real trusted directory; resolve() alone cannot attest this.
+        relative = declared.relative_to(slots)
         candidate = slots
         for part in relative.parts[:-1]:
             candidate = candidate / part
             if not self._trusted_directory(candidate):
                 raise FabricCodingAvailabilityQualificationError(denied)
         try:
-            executable = resolved.lstat()
+            executable = declared.lstat()
         except OSError as exc:
             raise FabricCodingAvailabilityQualificationError(denied) from exc
         if (
@@ -299,10 +307,10 @@ class FabricCodingAvailabilityQualificationRunner:
             or executable.st_uid not in (0, os.geteuid())
             or executable.st_nlink != 1
             or executable.st_mode & 0o022
-            or not os.access(resolved, os.X_OK)
+            or not os.access(declared, os.X_OK)
         ):
             raise FabricCodingAvailabilityQualificationError(denied)
-        return resolved
+        return declared
 
     @staticmethod
     def _open_pinned_launcher(launcher: Path) -> int:

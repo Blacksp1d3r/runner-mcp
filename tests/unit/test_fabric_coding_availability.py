@@ -482,7 +482,8 @@ def test_q7_launcher_symlink_swap_does_not_change_actual_executable(
         launcher.unlink()
         launcher.symlink_to(wrong)
         launched.append(command)
-        return subprocess.run(command, **kwargs)
+        assert kwargs.pop("check") is False
+        return subprocess.run(command, check=False, **kwargs)
 
     selected = FabricCodingAvailabilityQualificationRunner(
         safety=_safety(tmp_path),

@@ -424,7 +424,7 @@ def test_q7_managed_slot_boundary_never_accepts_redirect(
     assert launcher.is_symlink()
 
 
-@pytest.mark.parametrize("kind", ["world_writable", "directory", "hardlink"])
+@pytest.mark.parametrize("kind", ["world_writable", "directory", "hardlink", "target_symlink"])
 def test_q7_managed_target_metadata_denied_before_runner(
     tmp_path: Path, kind: str,
 ) -> None:
@@ -438,6 +438,10 @@ def test_q7_managed_target_metadata_denied_before_runner(
     elif kind == "directory":
         target.unlink()
         target.mkdir()
+    elif kind == "target_symlink":
+        real_target = target.with_name("runner-fabric-real")
+        target.rename(real_target)
+        target.symlink_to(real_target)
     else:
         duplicate = target.with_name("runner-fabric-backup")
         duplicate.hardlink_to(target)
@@ -510,4 +514,41 @@ def test_q7_forced_python_resolve_runtime_error_is_categorically_denied(
 
     monkeypatch.setattr(Path, "resolve", broken_resolve)
     _run_is_denied_without_dispatch(home, tmp_path)
+
+
+
+def test_q7_relative_managed_launcher_target_preserves_fixed_interface(
+    tmp_path: Path,
+) -> None:
+    home = _managed_home(tmp_path)
+    launcher = home / ".local/bin/runner-fabric"
+    target = (
+        home / ".local/state/runner-fabric/control-plane-update/slots"
+        / ("a" * 40) / "runner-fabric"
+    )
+    launcher.unlink()
+    launcher.symlink_to(os.path.relpath(target, launcher.parent))
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        fd = kwargs["pass_fds"][0]
+        assert os.readlink(f"/proc/self/fd/{fd}") == str(target)
+        return subprocess.CompletedProcess(
+            command, 0,
+            stdout=json.dumps(_payload("subscription-auth-required", "b" * 40)),
+            stderr="",
+        )
+
+    selected = FabricCodingAvailabilityQualificationRunner(
+        safety=_safety(tmp_path),
+        environment=_Q7_ENV,
+        home=home,
+        runner=fake_run,
+    )
+    assert selected.preflight()["reason_code"] == "bounded_q7_preflight_passed"
+    assert selected.run("subscription-auth-required", "b" * 40) == _payload(
+        "subscription-auth-required", "b" * 40,
+    )
+    assert len(calls) == 1
 

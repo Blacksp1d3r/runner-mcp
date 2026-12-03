@@ -591,4 +591,3 @@ def test_q7_target_inodeswap_between_validation_and_open_is_denied(
     assert swaps == 1
     assert old_target.exists()
     assert calls == []
-

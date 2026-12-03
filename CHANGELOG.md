@@ -1,3 +1,10 @@
+## 0.1.236 — #713 optional offline pipless first-host bootstrap (SOURCE ONLY)
+
+- Extend the EXISTING operator-attended `managed_host_bootstrap.py` / `install.sh` with an **opt-in** Python 3.12 venv `--copies --without-pip` route for hosts with no ensurepip, using a local operator-approved pip wheel. Default venv/pip behavior remains unchanged.
+- Bind the complete private wheelhouse and one separately approved pip-wheel SHA-256 to the existing plan confirmation. Recheck owner-only wheel custody and exact bytes before staging, during the installer and after staging, with no APT/system-Python changes or package-index fallback.
+- Preserve no-root/no-symlink/no-retry, immutable source/installer identity, isolated stage and retained failed-stage semantics; never activate services, enroll relay credentials or claim original requester ACK.
+- Focused negative regressions cover missing/wrong pin, duplicate wheels, stale wheelhouse, invalid version, no-ensurepip preflight, and no effect before explicit confirmation. Physical original-host installation, Agent Bus and release stay separate gates.
+
 ## 0.1.235 — C #844 bounded original-host quick-review observation (SOURCE ONLY)
 
 - Add a private, nonregistered, read-only adapter for reports from the existing deterministic quick reviewer. Preserve the existing Fabric parser through an injected normalizer; no parallel scanner, controller, relay, scheduler or public tool.

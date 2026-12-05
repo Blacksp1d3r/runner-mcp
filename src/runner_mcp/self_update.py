@@ -1446,6 +1446,25 @@ class SelfUpdateManager:
                         raise SelfUpdateError(
                             "Self-update recovery wheel could not be sealed"
                         )
+                # A successful sync at job start is not a release admission:
+                # origin/main may advance during lint, tests or wheel building.
+                # Reuse the SAME exact-main-tip synchronizer immediately before
+                # the first install transaction. Missing/changed remote evidence
+                # fails closed, without staging a new updater or installing.
+                try:
+                    self.source.sync_project_main_tip(SELF_PROJECT, job.commit)
+                    if clean_head(root)["commit"] != job.commit:
+                        raise SelfUpdateError(
+                            "Self-update source changed during final release admission"
+                        )
+                except (SelfUpdateError, SourceControlError, OSError) as exc:
+                    failure_category = "release_admission_changed"
+                    raise SelfUpdateError(
+                        "Self-update exact current main tip is no longer admitted"
+                    ) from exc
+                # This is only source freshness. Original F35 global fencing,
+                # A6 off-host journal and A7 offline rollback/ACK are separate
+                # required owner gates and are NOT granted by this check.
                 # The manager can change while source sync, lint, tests and
                 # wheel staging run. Recheck the existing managed supervisor
                 # immediately before the FIRST install transaction/write.

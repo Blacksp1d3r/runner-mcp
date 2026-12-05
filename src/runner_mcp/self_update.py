@@ -9,6 +9,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Collection
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -20,7 +21,12 @@ from uuid import uuid4
 
 from .config import ProjectConfig, ProjectRegistry
 from .operational_safety import ActionClass, OperatorSafetyGuard
-from .self_update_install import PackageInstallError, SelfUpdatePackageInstaller
+from .self_update_candidate_admission import (
+    OriginalTargetApproval, TargetAdmissionError, sealed_target_wheel,
+)
+from .self_update_install import (
+    OriginalCommittedActivation, PackageInstallError, SelfUpdatePackageInstaller,
+)
 from .source_control import SourceControlError, SourceSynchronizer, clean_head
 from .test_runner import TERMINAL_STATUSES, TestJobStatus, TestRunner, TestRunnerError
 
@@ -401,6 +407,9 @@ class SelfUpdateManager:
         active_revision_provider: Callable[[], str | None] | None = None,
         retain_activation_baseline: bool = False,
         retain_installed_provenance: bool = False,
+        require_authenticated_candidate_admission: bool = False,
+        original_target_approval_reader: Callable[[], OriginalTargetApproval] | None = None,
+        original_a7_committed_reader: Callable[[], OriginalCommittedActivation] | None = None,
     ) -> None:
         root = config_dir.expanduser()
         if root.exists() and root.is_symlink():
@@ -496,6 +505,21 @@ class SelfUpdateManager:
         # An independent A7 actuator must own confirmation/clearance.
         # Never discard the only local rollback wheel in a provisional window.
         self._retain_activation_baseline = retain_activation_baseline
+        if type(require_authenticated_candidate_admission) is not bool:
+            raise SelfUpdateError("Candidate owner admission policy invalid")
+        if (
+            original_target_approval_reader is not None
+            and not callable(original_target_approval_reader)
+        ):
+            raise SelfUpdateError("Original target owner reader invalid")
+        if (
+            original_a7_committed_reader is not None
+            and not callable(original_a7_committed_reader)
+        ):
+            raise SelfUpdateError("Original A7 committed owner reader invalid")
+        self._require_authenticated_candidate_admission = require_authenticated_candidate_admission
+        self._original_target_approval_reader = original_target_approval_reader
+        self._original_a7_committed_reader = original_a7_committed_reader
         self._lock = threading.RLock()
         self._jobs: dict[str, SelfUpdateJob] = {}
         self._load_existing_jobs()
@@ -888,6 +912,25 @@ class SelfUpdateManager:
                 and restart_ready
                 and pending_restarts == 0
                 and not recovery_pending
+                and (
+                    not self._require_authenticated_candidate_admission
+                    or (
+                        self._retain_activation_baseline
+                        and self._server_activation_scheduler is not None
+                        and self._original_target_approval_reader is not None
+                        and self._original_a7_committed_reader is not None
+                        and not self._package_installer.commit_finalization_pending()
+                    )
+                )
+            ),
+            "candidate_owner_admission_required": (
+                self._require_authenticated_candidate_admission
+            ),
+            "original_target_owner_reader_registered": (
+                self._original_target_approval_reader is not None
+            ),
+            "original_a7_committed_reader_registered": (
+                self._original_a7_committed_reader is not None
             ),
             "last_installed_commit": last_commit,
             "source_commit": source_commit,
@@ -930,6 +973,16 @@ class SelfUpdateManager:
             raise SelfUpdateError(
                 "Runner MCP self-update installation recovery is still pending"
             )
+        if self._require_authenticated_candidate_admission:
+            if self._package_installer.commit_finalization_pending():
+                raise SelfUpdateError("Original A7 committed finalization is pending")
+            if (
+                not self._retain_activation_baseline
+                or self._server_activation_scheduler is None
+                or self._original_target_approval_reader is None
+                or self._original_a7_committed_reader is None
+            ):
+                raise SelfUpdateError("Original target/A7 owner admission unavailable")
         installed_commit = self._installed_commit()
         if self._retain_activation_baseline and installed_commit is None:
             raise SelfUpdateError(
@@ -1247,6 +1300,43 @@ class SelfUpdateManager:
             "commit": baseline_commit,
         }
 
+    def finalize_original_committed_activation(self) -> dict[str, str]:
+        """Owner-only original A7 COMMITTED→locked transaction finalization.
+
+        No public MCP tool accepts user-supplied receipt data. A separately
+        authenticated original SQL/A6/A7 owner callback is mandatory.
+        """
+        if not self._retain_activation_baseline:
+            raise SelfUpdateError("Original A7 retained baseline unavailable")
+        if restart_pending_count(self.config_dir) != 0:
+            raise SelfUpdateError("Original A7 postactivation restart is still pending")
+        reader = self._original_a7_committed_reader
+        if reader is None:
+            raise SelfUpdateError("Original A7 committed reader unavailable")
+        try:
+            proof = reader()
+            if type(proof) is not OriginalCommittedActivation:
+                raise SelfUpdateError("Original A7 trusted owner result invalid")
+            if self._installed_commit() != proof.target_commit:
+                raise SelfUpdateError("Original A7 installed source revision mismatch")
+            job = self._jobs.get(proof.job_id)
+            if (
+                job is None
+                or job.commit != proof.target_commit
+                or job.state is not SelfUpdateJobState.COMPLETED
+            ):
+                raise SelfUpdateError("Original A7 same-job completion unproven")
+            if (
+                self._active_revision_provider is None
+                or self._active_runtime_revision() != proof.target_commit
+            ):
+                raise SelfUpdateError("Original A7 serving generation not proven")
+            return self._package_installer.finalize_original_a7_commit(
+                original_owner_receipt=proof, jobs_root=self.jobs_root,
+            )
+        except (PackageInstallError, OSError, ValueError, TypeError) as exc:
+            raise SelfUpdateError("Original A7 commit finalization refused") from exc
+
     def _schedule_server_restart(self) -> None:
         if self._server_activation_scheduler is not None:
             # A7 is the only future authority allowed to clear/disarm.
@@ -1318,6 +1408,8 @@ class SelfUpdateManager:
         source_restore_commit: str | None = None
         target_source_sync_attempted = False
         install_transaction_started = False
+        target_seal = ExitStack()
+        sealed_target = None
         try:
             if self.tests is None:
                 raise SelfUpdateError("Runner MCP test runner is unavailable")
@@ -1462,6 +1554,23 @@ class SelfUpdateManager:
                     raise SelfUpdateError(
                         "Self-update exact current main tip is no longer admitted"
                     ) from exc
+                if self._require_authenticated_candidate_admission:
+                    try:
+                        if self._original_target_approval_reader is None:
+                            raise TargetAdmissionError("Original target owner absent")
+                        approval = self._original_target_approval_reader()
+                        sealed_target = target_seal.enter_context(
+                            sealed_target_wheel(
+                                target_wheel, job_id=job_id, target_commit=job.commit,
+                                approval=approval,
+                                owner_private_root=self._package_installer.artifacts_root,
+                            )
+                        )
+                    except (TargetAdmissionError, OSError, TypeError) as exc:
+                        failure_category = "target_preinstall_admission_unavailable"
+                        raise SelfUpdateError(
+                            "Original target wheel preinstall admission failed"
+                        ) from exc
                 # This is only source freshness. Original F35 global fencing,
                 # A6 off-host journal and A7 offline rollback/ACK are separate
                 # required owner gates and are NOT granted by this check.
@@ -1501,7 +1610,15 @@ class SelfUpdateManager:
                     current_step="install",
                 )
                 try:
-                    self._package_installer.install_wheel(target_wheel)
+                    if self._require_authenticated_candidate_admission:
+                        if sealed_target is None:
+                            raise PackageInstallError("Sealed target owner admission absent")
+                        self._package_installer.install_sealed_target(sealed_target)
+                    else:
+                        # Only historical unit-test/local recovery constructors
+                        # use this branch. Normal server entry enables strict mode.
+                        self._package_installer.install_wheel(target_wheel)
+                    target_seal.close()
                     if qualification_interrupt_after_install:
                         raise _SelfUpdateQualificationInterrupt()
                     self._package_installer.verify_runtime()
@@ -1651,5 +1768,6 @@ class SelfUpdateManager:
                 restart_required=installed,
             )
         finally:
+            target_seal.close()
             if not preserve_artifacts:
                 self._cleanup_install_artifacts(job_id)

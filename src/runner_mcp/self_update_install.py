@@ -10,6 +10,7 @@ import stat
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from .artifact_receipt_capture import (
 )
 from .artifact_receipt_preflight import offline_artifact_receipt_preflight
 from .offline_installed_record_preflight import offline_installed_record_preflight
+from .self_update_candidate_admission import SealedTarget
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -189,6 +191,59 @@ def install_recovery_state(config_dir: Path) -> str:
     except PackageInstallError:
         return "invalid"
     return "pending" if transaction is not None else "clear"
+
+
+@dataclass(frozen=True)
+class OriginalCommittedActivation:
+    """Fixed authorized owner result, NOT a user-supplied attestation.
+
+    The injected owner reader MUST have independently authenticated all
+    original SQL/A6/A7 receipts and served process on the same campaign.
+    This record only binds that decision to the exact local transaction.
+    """
+
+    job_id: str
+    target_commit: str
+    baseline_commit: str
+    baseline_wheel_sha256: str
+    sql_terminal_digest: str
+    original_requester_ack_digest: str
+    remote_a6_digest: str
+    a7_committed_digest: str
+    serving_generation_digest: str
+    owner_epoch: str
+    sql_terminal_state: str
+    requester_ack_state: str
+    a7_state: str
+
+
+def _validate_committed_activation(proof: OriginalCommittedActivation) -> None:
+    if type(proof) is not OriginalCommittedActivation:
+        raise PackageInstallError("Original A7 committed owner receipt unavailable")
+    raw = asdict(proof)
+    if (
+        any(type(value) is not str for value in raw.values())
+        or _JOB_ID_RE.fullmatch(proof.job_id) is None
+        or _COMMIT_RE.fullmatch(proof.target_commit) is None
+        or _COMMIT_RE.fullmatch(proof.baseline_commit) is None
+        or any(
+            _SHA256_RE.fullmatch(raw[field]) is None
+            for field in (
+                "baseline_wheel_sha256", "sql_terminal_digest",
+                "original_requester_ack_digest", "remote_a6_digest",
+                "a7_committed_digest", "serving_generation_digest",
+            )
+        )
+        or proof.sql_terminal_state != "TERMINAL"
+        or proof.requester_ack_state != "DURABLE"
+        or proof.a7_state != "COMMITTED"
+        or not 1 <= len(proof.owner_epoch) <= 128
+        or any(
+            not (char.isascii() and (char.isalnum() or char in "-_."))
+            for char in proof.owner_epoch
+        )
+    ):
+        raise PackageInstallError("Original A7 committed owner receipt invalid")
 
 
 class SelfUpdatePackageInstaller:
@@ -643,6 +698,56 @@ class SelfUpdatePackageInstaller:
         if completed.returncode != 0:
             raise PackageInstallError("Runner MCP package installation failed")
 
+    def install_sealed_target(self, sealed: SealedTarget) -> None:
+        """Install ONLY from the kernel-sealed FD admitted by original owner.
+
+        The trusted owner must have validated digest/RECORD/source/campaign
+        before the manager began its existing install transaction. This
+        replaces only the TARGET pip-open; baseline recovery is unchanged.
+        """
+        if type(sealed) is not SealedTarget or not hasattr(os, "O_NOFOLLOW"):
+            raise PackageInstallError("Qualified target identity is unavailable")
+        try:
+            if (
+                not sealed.path.is_symlink()
+                or os.readlink(sealed.path) != f"/proc/self/fd/{sealed.fd}"
+                or not sealed.path.parent.is_dir()
+                or stat.S_IMODE(sealed.path.parent.stat().st_mode) != 0o700
+                or sealed.path.parent.stat().st_uid != os.geteuid()
+                or not re.fullmatch(
+                    r"aifordable_runner_mcp-[A-Za-z0-9_.]+-py3-none-any\.whl",
+                    sealed.path.name,
+                )
+            ):
+                raise PackageInstallError("Qualified target alias is unsafe")
+            required = (
+                fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW
+                | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+            )
+            if fcntl.fcntl(sealed.fd, fcntl.F_GET_SEALS) & required != required:
+                raise PackageInstallError("Qualified target FD is not sealed")
+            completed = self._runner(
+                [
+                    str(self.python_executable), "-m", "pip", "install",
+                    "--no-input", "--disable-pip-version-check", "--no-index",
+                    "--no-deps", "--force-reinstall", str(sealed.path),
+                ],
+                cwd=str(self.artifacts_root),
+                env=self._environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=300,
+                check=False,
+                shell=False,
+                pass_fds=(sealed.fd,),
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PackageInstallError("Qualified target pip-open failed") from exc
+        if completed.returncode != 0:
+            raise PackageInstallError("Qualified target install failed")
+
     def verify_runtime(self) -> None:
         command = [
             str(self.python_executable),
@@ -694,6 +799,8 @@ class SelfUpdatePackageInstaller:
         if baseline_commit is not None and not _COMMIT_RE.fullmatch(baseline_commit):
             raise PackageInstallError("Invalid self-update baseline commit")
         with _exclusive_install_transaction_lock(self.transaction_path):
+            if self.commit_finalization_pending():
+                raise PackageInstallError("Original A7 commit finalization is pending")
             if self.pending_transaction() is not None:
                 raise PackageInstallError("Self-update install recovery is already pending")
 
@@ -738,32 +845,173 @@ class SelfUpdatePackageInstaller:
                     "Self-update install transaction could not be persisted"
                 ) from exc
 
-    def clear_transaction(self, *, job_id: str) -> None:
-        """Verwijder uitsluitend de eigen transactie onder dezelfde schrijflock.
+    def _clear_transaction_locked(self, job_id: str) -> None:
+        transaction = _read_transaction_path(self.transaction_path)
+        if transaction is None:
+            return
+        if transaction["job_id"] != job_id:
+            raise PackageInstallError("Self-update install transaction owner mismatch")
+        try:
+            self.transaction_path.unlink()
+            parent_fd = os.open(self.transaction_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+        except OSError as exc:
+            raise PackageInstallError(
+                "Self-update install transaction could not be cleared"
+            ) from exc
 
-        Een oude afsluiter mag een inmiddels door een andere job gepubliceerde
-        hersteltransactie nooit wissen. Een ontbrekende transactie blijft
-        idempotent clear, maar een vreemde job leidt altijd tot STOP.
-        """
+    def clear_transaction(self, *, job_id: str) -> None:
+        """Original same-job owner lock, preserving every historical caller."""
         if type(job_id) is not str or _JOB_ID_RE.fullmatch(job_id) is None:
             raise PackageInstallError("Invalid self-update install job identifier")
         with _exclusive_install_transaction_lock(self.transaction_path):
-            transaction = _read_transaction_path(self.transaction_path)
-            if transaction is None:
-                return
-            if transaction["job_id"] != job_id:
-                raise PackageInstallError("Self-update install transaction owner mismatch")
+            if self.commit_finalization_pending():
+                raise PackageInstallError("Original A7 finalization has original custody")
+            self._clear_transaction_locked(job_id)
+
+    def commit_finalization_pending(self) -> bool:
+        """Do not allow a new campaign while an old COMMIT is half-finalized."""
+        marker = self.transaction_path.with_name("self-update-commit-intent.json")
+        return marker.exists() or marker.is_symlink()
+
+    @staticmethod
+    def _read_owned_receipt(path: Path) -> dict[str, str] | None:
+        if path.is_symlink():
+            raise PackageInstallError("Original A7 receipt is unsafe")
+        if not path.exists():
+            return None
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_size > 8192
+        ):
+            raise PackageInstallError("Original A7 receipt is unsafe")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise PackageInstallError("Original A7 receipt is unreadable") from exc
+        if type(raw) is not dict:
+            raise PackageInstallError("Original A7 receipt is malformed")
+        return raw
+
+    @staticmethod
+    def _persist_owner_receipt(path: Path, payload: dict[str, str]) -> None:
+        """Publish complete durable evidence by atomic non-overwrite hardlink.
+
+        A crash before publication can leave ONLY a private temp file, never
+        a truncated authoritative intent. No automatic deletion of foreign
+        authorizations or replacement of already accepted evidence.
+        """
+        if path.exists() or path.is_symlink():
+            raise PackageInstallError("Original A7 receipt conflict")
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise PackageInstallError("Original A7 receipt nofollow unavailable")
+        import tempfile
+
+        temporary: Path | None = None
+        try:
+            fd, filename = tempfile.mkstemp(
+                prefix=".a7-owner-receipt-", dir=path.parent,
+            )
+            temporary = Path(filename)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            if (
+                temporary.lstat().st_uid != os.geteuid()
+                or stat.S_IMODE(temporary.lstat().st_mode) != 0o600
+                or temporary.lstat().st_nlink != 1
+            ):
+                raise PackageInstallError("Original A7 temp receipt is unsafe")
+            os.link(temporary, path, follow_symlinks=False)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                self.transaction_path.unlink()
-                directory_fd = os.open(self.transaction_path.parent, os.O_RDONLY)
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except OSError as exc:
+            raise PackageInstallError("Original A7 receipt could not be persisted") from exc
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def finalize_original_a7_commit(
+        self,
+        *,
+        original_owner_receipt: OriginalCommittedActivation,
+        jobs_root: Path,
+    ) -> dict[str, str]:
+        """Owner-only COMMITTED→CLEAR using the SAME original install lock.
+
+        One fsynced intent precedes clearing; a second durable receipt in the
+        existing job store follows it. A crash at either boundary can retry
+        only with the *identical* authenticated original owner decision.
+        No public MCP input path may create OriginalCommittedActivation.
+        """
+        _validate_committed_activation(original_owner_receipt)
+        payload = asdict(original_owner_receipt)
+        job_id = original_owner_receipt.job_id
+        intent = self.transaction_path.with_name("self-update-commit-intent.json")
+        done = jobs_root / f"{job_id}.commit.json"
+        if (
+            jobs_root.is_symlink()
+            or not jobs_root.is_dir()
+            or jobs_root.lstat().st_uid != os.geteuid()
+            or stat.S_IMODE(jobs_root.lstat().st_mode) != 0o700
+            or self.transaction_path.parent.lstat().st_uid != os.geteuid()
+            or stat.S_IMODE(self.transaction_path.parent.lstat().st_mode) != 0o700
+        ):
+            raise PackageInstallError("Original A7 owner custody is unsafe")
+        with _exclusive_install_transaction_lock(self.transaction_path):
+            existing = self._read_owned_receipt(intent)
+            completed = self._read_owned_receipt(done)
+            if (existing is not None and existing != payload) or (
+                completed is not None and completed != payload
+            ):
+                raise PackageInstallError("Original A7 committed campaign mismatch")
+            transaction = self.pending_transaction()
+            if transaction is not None:
+                if (
+                    transaction.get("job_id") != job_id
+                    or transaction.get("target_commit") != original_owner_receipt.target_commit
+                    or transaction.get("baseline_commit") != original_owner_receipt.baseline_commit
+                    or transaction.get("baseline_wheel_sha256")
+                    != original_owner_receipt.baseline_wheel_sha256
+                    or not transaction.get("rollback_capable")
+                ):
+                    raise PackageInstallError("Original A7 install transaction mismatch")
+                if completed is not None:
+                    raise PackageInstallError("Original A7 already completed but tx pending")
+                if existing is None:
+                    self._persist_owner_receipt(intent, payload)
+                self._clear_transaction_locked(job_id)
+            elif existing is None and completed is None:
+                # A missing transaction WITHOUT the durable original intent
+                # is never an authorization to manufacture successful COMMIT.
+                raise PackageInstallError("Original A7 transaction history absent")
+            if completed is None:
+                self._persist_owner_receipt(done, payload)
+            if intent.exists():
+                intent.unlink()
+                directory = os.open(intent.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
-                    os.fsync(directory_fd)
+                    os.fsync(directory)
                 finally:
-                    os.close(directory_fd)
-            except OSError as exc:
-                raise PackageInstallError(
-                    "Self-update install transaction could not be cleared"
-                ) from exc
+                    os.close(directory)
+        return {
+            "state": "committed_transaction_cleared",
+            "job_id": job_id,
+            "target_commit": original_owner_receipt.target_commit,
+        }
 
     def cleanup_job(self, job_id: str) -> None:
         root = self._job_root(job_id)

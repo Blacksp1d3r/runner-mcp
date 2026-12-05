@@ -1,3 +1,9 @@
+## 0.1.240 — #341 exact main-tip release admission at transaction boundary (SOURCE ONLY)
+
+- Reuse the existing `sync_project_main_tip` exact-full-SHA remote main guard a second time after lint, unit tests and wheel staging, immediately before the existing install transaction. A moving or unavailable main ref refuses installation, retains the old installed wheel, and restores the original baseline source; never choose the older archived wheel by code equivalence.
+- Add two negative fail-closed synthetic regressions for a remote main advance and unavailable remote, plus preserve the existing positive install and supervisor-loss coverage. No new updater, supervisor, backend, dependency, credential, service or host mutation.
+- Source/CI success is not a qualified serving generation, same-campaign SQL terminal digest/requester ACK, authenticated A6 journal, global F35 witness/fence or autonomous A7 COMMIT/offline rollback. F30 #924 remains the independent release gate; 0.1.232 serving and 0.1.238 inactive remain untouched.
+
 ## 0.1.239 — #951 minimal registered-self-process fact candidate (SOURCE ONLY)
 
 - Reuse the EXISTING host platform contract and registered self-process observer for a strictly local, read-only candidate for only runtime.process_generation; no new collector, authoritative AIfordable fact envelope, public tool, scheduler or issuer.

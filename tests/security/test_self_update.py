@@ -544,7 +544,7 @@ def test_successful_self_update_uses_fixed_installer_and_restart_markers(
 
     assert result["state"] == "completed"
     assert result["restart_required"] is True
-    assert source.calls == [("runner-mcp", commit)]
+    assert source.calls == [("runner-mcp", commit), ("runner-mcp", commit)]
     assert tests.started == ["lint", "unit"]
     assert len(installs) == 5
 
@@ -858,7 +858,11 @@ def test_failed_target_install_rolls_back_known_baseline(
     assert result["state"] == "failed"
     assert result["error_category"] == "install_rolled_back"
     assert result["restart_required"] is False
-    assert source.calls == [("runner-mcp", target), ("runner-mcp", baseline)]
+    assert source.calls == [
+        ("runner-mcp", target),
+        ("runner-mcp", target),
+        ("runner-mcp", baseline),
+    ]
     assert current["commit"] == baseline
     def operation(command: list[str]) -> str:
         if command[1:] == ["-m", "pip", "--version"]:
@@ -2022,6 +2026,75 @@ def test_legacy_restart_readiness_does_not_claim_managed_supervisor(
     assert observed["managed_server_supervisor_backend"] is None
 
 
+@pytest.mark.parametrize(
+    "failure",
+    ["main_advanced", "remote_unavailable"],
+)
+def test_main_tip_change_after_validation_refuses_install_and_restores_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    """An old code-equal wheel must never enter a transaction after main moves."""
+    from runner_mcp.source_control import SourceControlError
+
+    baseline, target = "1" * 40, "2" * 40
+    current = {"commit": baseline}
+    attempted: list[str] = []
+
+    class StaleAtInstallSource(FakeSource):
+        def sync_project_main_tip(self, project: str, commit: str):
+            result = super().sync_project_main_tip(project, commit)
+            if self.calls.count((project, target)) > 1:
+                if failure == "remote_unavailable":
+                    raise SourceControlError("remote main cannot be attested")
+                raise SourceControlError("Requested commit is not the current required remote ref")
+            current["commit"] = commit
+            return result
+
+        def sync_project_main_commit(self, project: str, commit: str):
+            current["commit"] = commit
+            return super().sync_project_main_commit(project, commit)
+
+    source = StaleAtInstallSource()
+    tests = FakeTests()
+    manager, _root, _exits = make_manager(tmp_path, source=source, tests=tests)
+    manager._record_installed_commit(baseline)
+    monkeypatch.setattr(
+        "runner_mcp.self_update.clean_head",
+        lambda _root: {"commit": current["commit"], "clean": True},
+    )
+    monkeypatch.setattr(
+        manager._package_installer, "build_wheel",
+        lambda **kwargs: tmp_path / f"{kwargs['label']}.whl",
+    )
+    monkeypatch.setattr(
+        manager._package_installer, "staged_wheel_sha256",
+        lambda **kwargs: "a" * 64,
+    )
+    monkeypatch.setattr(
+        manager._package_installer, "begin_transaction",
+        lambda **kwargs: attempted.append("begin_transaction"),
+    )
+    monkeypatch.setattr(
+        manager._package_installer, "install_wheel",
+        lambda *args, **kwargs: attempted.append("install_wheel"),
+    )
+
+    finished = wait_terminal(manager, manager.start(target)["job_id"])
+    assert finished["state"] == "failed"
+    assert finished["error_category"] == "release_admission_changed"
+    assert tests.started == ["lint", "unit"]
+    assert attempted == []
+    assert source.calls == [
+        ("runner-mcp", target),
+        ("runner-mcp", target),
+        ("runner-mcp", baseline),
+    ]
+    assert current["commit"] == baseline
+    assert manager.runtime_status()["last_installed_commit"] == baseline
+    assert manager._package_installer.pending_transaction() is None
+    assert restart_pending_count(manager.config_dir) == 0
+
+
 @pytest.mark.parametrize("backend", ["cron", "systemd-user"])
 def test_managed_supervisor_loss_after_tests_blocks_before_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str,
@@ -2109,6 +2182,7 @@ def test_managed_supervisor_loss_after_tests_blocks_before_install(
     assert attempted == []
     assert current["commit"] == baseline
     assert source.calls == [
+        ("runner-mcp", target),
         ("runner-mcp", target),
         ("runner-mcp", baseline),
     ]

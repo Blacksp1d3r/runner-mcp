@@ -22,10 +22,14 @@ from uuid import uuid4
 from .config import ProjectConfig, ProjectRegistry
 from .operational_safety import ActionClass, OperatorSafetyGuard
 from .self_update_candidate_admission import (
-    OriginalTargetApproval, TargetAdmissionError, sealed_target_wheel,
+    OriginalTargetApproval,
+    TargetAdmissionError,
+    sealed_target_wheel,
 )
 from .self_update_install import (
-    OriginalCommittedActivation, PackageInstallError, SelfUpdatePackageInstaller,
+    OriginalCommittedActivation,
+    PackageInstallError,
+    SelfUpdatePackageInstaller,
 )
 from .source_control import SourceControlError, SourceSynchronizer, clean_head
 from .test_runner import TERMINAL_STATUSES, TestJobStatus, TestRunner, TestRunnerError

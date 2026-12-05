@@ -125,8 +125,10 @@ class SealedTargetRegression(unittest.TestCase):
             replacement.rename(self.file)
             child = subprocess.run(
                 [sys.executable, "-B", "-c",
-                 "import hashlib,sys;"
-                 "print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())",
+                 (
+                     "import hashlib,sys;"
+                     "print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())"
+                 ),
                  str(sealed.path)],
                 pass_fds=(sealed.fd,), capture_output=True, text=True,
                 timeout=15, check=False,
@@ -144,8 +146,10 @@ class SealedTargetRegression(unittest.TestCase):
             fd = kwargs["pass_fds"][0]
             child = subprocess.run(
                 [sys.executable, "-B", "-c",
-                 "import hashlib,sys;"
-                 "print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())",
+                 (
+                     "import hashlib,sys;"
+                     "print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())"
+                 ),
                  command[-1]],
                 pass_fds=(fd,), capture_output=True, text=True, timeout=15,
                 check=False,
@@ -188,36 +192,44 @@ class SealedTargetRegression(unittest.TestCase):
 
     def test_wrong_trusted_digest_denied_before_effect(self) -> None:
         base = approval(self.file, self.record_sha)
-        with self.assertRaisesRegex(TargetAdmissionError, "not approved"):
-            with self._seal(OriginalTargetApproval(
+        with (
+            self.assertRaisesRegex(TargetAdmissionError, "not approved"),
+            self._seal(OriginalTargetApproval(
                 JOB, TARGET, "0" * 64, base.record_sha256, base.owner_epoch,
-            )):
-                self.fail("not authorized")
+            )),
+        ):
+            self.fail("not authorized")
         self.assertEqual(self.file.stat().st_nlink, 1)
 
     def test_wrong_record_hash_denied_before_effect(self) -> None:
         base = approval(self.file, self.record_sha)
-        with self.assertRaisesRegex(TargetAdmissionError, "RECORD is not approved"):
-            with self._seal(OriginalTargetApproval(
+        with (
+            self.assertRaisesRegex(TargetAdmissionError, "RECORD is not approved"),
+            self._seal(OriginalTargetApproval(
                 JOB, TARGET, base.wheel_sha256, "0" * 64, base.owner_epoch,
-            )):
-                self.fail("not authorized")
+            )),
+        ):
+            self.fail("not authorized")
 
     def test_self_consistent_zip_required(self) -> None:
         self.file.unlink()
         self.file, self.record_sha = wheel_fixture(self.stage, bad_record=True)
-        with self.assertRaisesRegex(TargetAdmissionError, "RECORD digest mismatch"):
-            with self._seal(approval(self.file, self.record_sha)):
-                self.fail("not authorized")
+        with (
+            self.assertRaisesRegex(TargetAdmissionError, "RECORD digest mismatch"),
+            self._seal(approval(self.file, self.record_sha)),
+        ):
+            self.fail("not authorized")
 
     def test_foreign_job_and_commit_denied(self) -> None:
         base = approval(self.file, self.record_sha)
-        with self.assertRaisesRegex(TargetAdmissionError, "owner approval"):
-            with self._seal(OriginalTargetApproval(
+        with (
+            self.assertRaisesRegex(TargetAdmissionError, "owner approval"),
+            self._seal(OriginalTargetApproval(
                 "f" * 32, TARGET, base.wheel_sha256,
                 base.record_sha256, base.owner_epoch,
-            )):
-                self.fail("not authorized")
+            )),
+        ):
+            self.fail("not authorized")
 
 
 class A7OwnerLockedFinalization(unittest.TestCase):
@@ -276,14 +288,16 @@ class A7OwnerLockedFinalization(unittest.TestCase):
     def test_crash_after_intent_before_clear_refuses_changed_owner_receipt(self) -> None:
         from dataclasses import replace
         proof = original_commit()
-        with patch.object(
-            self.installer, "_clear_transaction_locked",
-            side_effect=PackageInstallError("synthetic interrupt"),
+        with (
+            patch.object(
+                self.installer, "_clear_transaction_locked",
+                side_effect=PackageInstallError("synthetic interrupt"),
+            ),
+            self.assertRaises(PackageInstallError),
         ):
-            with self.assertRaises(PackageInstallError):
-                self.installer.finalize_original_a7_commit(
-                    original_owner_receipt=proof, jobs_root=self.jobs,
-                )
+            self.installer.finalize_original_a7_commit(
+                original_owner_receipt=proof, jobs_root=self.jobs,
+            )
         self.assertIsNotNone(self.installer.pending_transaction())
         self.assertTrue(self.installer.commit_finalization_pending())
         for field in ("sql_terminal_digest", "original_requester_ack_digest",
@@ -311,11 +325,16 @@ class A7OwnerLockedFinalization(unittest.TestCase):
                 raise PackageInstallError("synthetic crash before final receipt")
             old(path, payload)
 
-        with patch.object(self.installer, "_persist_owner_receipt", side_effect=simulate_crash):
-            with self.assertRaisesRegex(PackageInstallError, "synthetic crash"):
-                self.installer.finalize_original_a7_commit(
-                    original_owner_receipt=proof, jobs_root=self.jobs,
-                )
+        with (
+            patch.object(
+                self.installer, "_persist_owner_receipt",
+                side_effect=simulate_crash,
+            ),
+            self.assertRaisesRegex(PackageInstallError, "synthetic crash"),
+        ):
+            self.installer.finalize_original_a7_commit(
+                original_owner_receipt=proof, jobs_root=self.jobs,
+            )
         self.assertIsNone(self.installer.pending_transaction())
         self.assertTrue(self.installer.commit_finalization_pending())
         with self.assertRaises(PackageInstallError):

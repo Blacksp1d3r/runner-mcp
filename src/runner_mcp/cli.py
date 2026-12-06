@@ -174,7 +174,9 @@ class OriginalOwnerServePort:
 
     target_approval_reader: Callable[[], OriginalTargetApproval]
     committed_activation_reader: Callable[[], OriginalCommittedActivation]
-    activation_scheduler: Callable[[], object]
+    # Existing ORIGINAL four-role systemd actor; job/target pinned per effect.
+    # The normal public console never creates or receives this callback.
+    activation_scheduler: Callable[[str, str], object]
     finalization_registrar: Callable[[Callable[[], dict[str, str]]], bool]
     active_build_owner: ActiveBuildOwnerInputs
 

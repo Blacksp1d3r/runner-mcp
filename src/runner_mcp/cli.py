@@ -3123,7 +3123,7 @@ def main_from_original_owner(
     *,
     original_owner_port: OriginalOwnerServePort,
 ) -> int:
-    """Private, in-process serve entry for the ORIGINAL authorized UID1001 owner.
+    """Private, in-process serve entry for the authenticated original owner.
 
     The owner itself must independently construct and authenticate all five
     existing callbacks, original same-unit .232 restoration and exact

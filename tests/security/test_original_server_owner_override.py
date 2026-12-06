@@ -6,6 +6,7 @@ This planner never grants the release authority or A7 transaction close.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 
 import pytest
 
@@ -13,6 +14,7 @@ from runner_mcp import autostart as autostart_module
 from runner_mcp.autostart import (
     AutostartError,
     plan_original_server_override_swap,
+    original_server_recovery_preimage,
 )
 
 OLD = "/home/fixture/.local/share/runner-mcp-releases/0.1.232/bin/runner-mcp"
@@ -157,3 +159,48 @@ def test_original_server_plan_denies_unpinned_or_equal_launchers() -> None:
 def test_original_server_plan_denies_unbounded_bytes(value) -> None:
     with pytest.raises(AutostartError, match="original server override plan is unqualified"):
         _plan(value)
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_original_owner_recovery_requires_exact_candidate_bytes(quoted: bool) -> None:
+    plan = _plan(_override(quoted=quoted))
+    assert original_server_recovery_preimage(
+        plan=plan, observed_override=plan.candidate_override
+    ) == plan.original_override
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        b"",
+        b"bogus",
+        b"[Service]\nExecStart=/bin/sh\n",
+        _override(),
+    ],
+)
+def test_original_owner_recovery_refuses_stale_or_foreign_generation(
+    observed: bytes,
+) -> None:
+    plan = _plan(_override())
+    with pytest.raises(AutostartError, match="original server recovery preimage is unqualified"):
+        original_server_recovery_preimage(plan=plan, observed_override=observed)
+
+
+def test_original_owner_recovery_refuses_mutated_plan_and_digest() -> None:
+    plan = _plan(_override())
+    mutations = (
+        replace(plan, original_sha256="0" * 64),
+        replace(plan, candidate_sha256="0" * 64),
+        replace(plan, candidate_override=plan.original_override),
+        replace(plan, original_override=b"other"),
+        replace(plan, change_scope="qualification_override"),
+        replace(plan, activation_authorized=True),
+        replace(plan, rollback_verified=True),
+    )
+    for altered in mutations:
+        with pytest.raises(
+            AutostartError, match="original server recovery preimage is unqualified"
+        ):
+            original_server_recovery_preimage(
+                plan=altered, observed_override=plan.candidate_override
+            )

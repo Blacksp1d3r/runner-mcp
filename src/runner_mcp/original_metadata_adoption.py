@@ -59,6 +59,7 @@ class ExistingA7Owner(Protocol):
     def guard(self, lease: MetadataAdoptionLease) -> bool: ...
     def paired(self, lease: MetadataAdoptionLease) -> bool: ...
     def recover(self, lease: MetadataAdoptionLease) -> bool: ...
+    def recovery_pending(self, lease: MetadataAdoptionLease) -> bool: ...
 
 
 def _digest(raw: bytes) -> str:
@@ -74,6 +75,7 @@ def _file_bytes(directory_fd: int, name: str, uid: int) -> bytes:
             if (
                 not stat.S_ISREG(before.st_mode)
                 or before.st_uid != uid
+                or before.st_nlink != 1
                 or stat.S_IMODE(before.st_mode) != 0o600
                 or before.st_size > _MAX_PREIMAGE
             ):
@@ -148,6 +150,109 @@ def _safe_temp_cleanup(directory_fd: int, name: str, owner_inode: tuple[int, int
 def _guard(owner: ExistingA7Owner, lease: MetadataAdoptionLease) -> None:
     if owner.guard(lease) is not True:
         raise MetadataAdoptionDenied("native owner epoch or A7 recovery guard unavailable")
+
+
+
+def recover_interrupted_original_metadata_pair(
+    *,
+    original_owner_config_dir: Path,
+    lease: MetadataAdoptionLease,
+    native_a7_owner: ExistingA7Owner,
+) -> None:
+    """Native A7 recovery on startup BEFORE any following update is admitted.
+
+    An independently authenticated ORIGINAL A7 owner must already retain an
+    unfinished durable exact-job transaction and both original preimage pins.
+    Current F30 GO can be expired: offline native recovery uses its OWN existing
+    rollback permission, never a new F30 approval. No new journal, service,
+    public entry, auto-retry or clearance of any owner transaction is created.
+    """
+    if (
+        type(lease) is not MetadataAdoptionLease
+        or type(lease.uid) is not int
+        or lease.uid != os.geteuid()
+        or type(lease.job_id) is not str
+        or _JOB.fullmatch(lease.job_id) is None
+        or type(lease.target_commit) is not str
+        or _COMMIT.fullmatch(lease.target_commit) is None
+        or type(lease.owner_epoch) is not str
+        or not 1 <= len(lease.owner_epoch) <= 128
+        or not all(
+            type(pin) is str and _SHA256.fullmatch(pin)
+            for pin in (
+                lease.prior_state_sha256,
+                lease.prior_compatibility_sha256,
+                lease.next_compatibility_sha256,
+            )
+        )
+        or not isinstance(original_owner_config_dir, Path)
+        or not original_owner_config_dir.is_absolute()
+        or original_owner_config_dir.is_symlink()
+    ):
+        raise MetadataAdoptionDenied("interrupted original owner recovery invalid")
+
+    try:
+        # Owner-local, durable interrupted-intent lookup, not an MCP request
+        # or a caller-provided boolean. False must leave all files untouched.
+        pending = native_a7_owner.recovery_pending(lease)
+    except (AttributeError, OSError, TypeError, RuntimeError) as exc:
+        raise MetadataAdoptionDenied(
+            "original native A7 recovery intent unavailable"
+        ) from exc
+    if pending is not True:
+        raise MetadataAdoptionDenied(
+            "original native A7 has no exact interrupted transaction"
+        )
+
+    try:
+        directory_fd = os.open(
+            original_owner_config_dir,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
+    except OSError as exc:
+        raise MetadataAdoptionDenied(
+            "original interrupted metadata directory unavailable"
+        ) from exc
+    try:
+        directory_info = os.fstat(directory_fd)
+        if (
+            not stat.S_ISDIR(directory_info.st_mode)
+            or directory_info.st_uid != lease.uid
+            or stat.S_IMODE(directory_info.st_mode) != 0o700
+        ):
+            raise MetadataAdoptionDenied(
+                "original interrupted metadata directory unqualified"
+            )
+        try:
+            restored = native_a7_owner.recover(lease)
+        except (AttributeError, OSError, TypeError, RuntimeError) as exc:
+            raise MetadataAdoptionDenied(
+                "native A7 reentry recovery unavailable; rollback retained"
+            ) from exc
+        if restored is not True:
+            raise MetadataAdoptionDenied(
+                "native A7 reentry recovery denied; rollback retained"
+            )
+        if (
+            _digest(_file_bytes(directory_fd, _STATE, lease.uid))
+            != lease.prior_state_sha256
+            or _digest(_file_bytes(directory_fd, _COMPAT, lease.uid))
+            != lease.prior_compatibility_sha256
+        ):
+            raise MetadataAdoptionDenied(
+                "native A7 reentry recovery preimages mismatch"
+            )
+        try:
+            os.fsync(directory_fd)
+        except OSError as exc:
+            raise MetadataAdoptionDenied(
+                "native A7 reentry metadata durability unavailable"
+            ) from exc
+        # This verifies ONLY metadata. A7 must independently prove restored
+        # service generation, preserve global JIT rules, and deny future jobs
+        # until existing owner authority explicitly re-admits them.
+    finally:
+        os.close(directory_fd)
 
 
 def adopt_original_metadata_pair(

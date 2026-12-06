@@ -296,6 +296,67 @@ class A7OwnerLockedFinalization(unittest.TestCase):
             )
         self.assertIsNotNone(self.installer.pending_transaction())
 
+    def test_f35_same_request_terminal_ack_and_readback_are_mandatory(self) -> None:
+        """AF585 F35 C5: mismatched RID/plan/version/digest cannot clear .232."""
+        from dataclasses import replace
+
+        proof = original_commit()
+        bad = {
+            "f35_plan_digest": "0" * 64,
+            "f35_request_id": "f35:api:" + "f" * 32,
+            "f35_ack_request_id": "f35:api:" + "f" * 32,
+            "f35_post_ack_request_id": "f35:api:" + "f" * 32,
+            "f35_result_digest": "f" * 64,
+            "f35_ack_result_digest": "f" * 64,
+            "f35_post_ack_result_digest": "f" * 64,
+            "f35_result_version": 1,
+            "f35_ack_result_version": 1,
+            "f35_post_ack_result_version": 1,
+            "f35_post_ack_requester_acknowledged": False,
+        }
+        for field, malformed in bad.items():
+            with self.subTest(field=field):
+                changed = replace(proof, **{field: malformed})
+                with self.assertRaisesRegex(
+                    PackageInstallError, "original A7 committed owner receipt invalid"
+                ):
+                    self.installer.finalize_original_a7_commit(
+                        original_owner_receipt=changed, jobs_root=self.jobs,
+                    )
+                self.assertIsNotNone(self.installer.pending_transaction())
+                self.assertFalse(self.installer.commit_finalization_pending())
+        for field, malformed in (
+            ("f35_plan_digest", "not-a-digest"),
+            ("f35_request_id", "f35:api:invalid"),
+            ("f35_result_version", 0),
+            ("f35_result_version", True),
+            ("f35_ack_result_version", "2"),
+            ("f35_post_ack_requester_acknowledged", 1),
+        ):
+            with self.subTest(invalid_type=field):
+                with self.assertRaisesRegex(
+                    PackageInstallError, "original A7 committed owner receipt invalid"
+                ):
+                    self.installer.finalize_original_a7_commit(
+                        original_owner_receipt=replace(proof, **{field: malformed}),
+                        jobs_root=self.jobs,
+                    )
+                self.assertIsNotNone(self.installer.pending_transaction())
+        # Even two matching *forged* owner responses cannot finalize when
+        # the original post-ACK GET has not confirmed requester receipt.
+        changed = replace(
+            proof,
+            f35_result_digest="f" * 64,
+            f35_ack_result_digest="f" * 64,
+            f35_post_ack_result_digest="f" * 64,
+            f35_post_ack_requester_acknowledged=False,
+        )
+        with self.assertRaises(PackageInstallError):
+            self.installer.finalize_original_a7_commit(
+                original_owner_receipt=changed, jobs_root=self.jobs,
+            )
+        self.assertIsNotNone(self.installer.pending_transaction())
+
     def test_crash_after_intent_before_clear_refuses_changed_owner_receipt(self) -> None:
         from dataclasses import replace
         proof = original_commit()

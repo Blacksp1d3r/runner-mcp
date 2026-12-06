@@ -291,6 +291,7 @@ def original_server_recovery_preimage(
         or type(observed_override) is not bytes
         or type(plan.original_sha256) is not str
         or type(plan.candidate_sha256) is not str
+        or hmac.compare_digest(plan.original_override, plan.candidate_override)
         or not 0 < len(observed_override) <= 8192
         or hashlib.sha256(plan.original_override).hexdigest()
         != plan.original_sha256

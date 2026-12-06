@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from runner_mcp.self_update import SelfUpdateManager
+from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
 
 
 BASELINE = "a" * 40
@@ -96,6 +96,26 @@ class StrictOwnerReadinessTest(unittest.TestCase):
     def test_strict_owner_incomplete_denied_even_with_active_build(self) -> None:
         self.manager._original_a7_committed_reader = None
         self.assertIs(self._status()["self_update_ready"], False)
+
+    def test_strict_start_denies_missing_active_verifier_before_enqueue(self) -> None:
+        # Even a direct start() call must fail, not merely report unready.
+        # All unrelated local checks are patched; no process or job is created.
+        manager = self.manager
+        manager._active_revision_provider = None
+        manager.safety = SimpleNamespace(
+            assert_project_action_allowed=lambda *_args, **_kw: None
+        )
+        with (
+            patch.object(SelfUpdateManager, "_project_config", return_value=(
+                SimpleNamespace(environment="test")
+            )),
+            patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
+            patch.object(SelfUpdateManager, "_restart_ready", return_value=True),
+            patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
+            self.assertRaisesRegex(SelfUpdateError, "owner admission unavailable"),
+        ):
+            manager.start(BASELINE)
+        self.assertEqual(manager._jobs, {})
 
     def test_legacy_non_strict_status_behavior_unchanged(self) -> None:
         # Preserve non-production historical constructor behavior only.

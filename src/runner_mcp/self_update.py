@@ -992,6 +992,9 @@ class SelfUpdateManager:
                 or self._server_activation_scheduler is None
                 or self._original_target_approval_reader is None
                 or self._original_a7_committed_reader is None
+                # The owner's independently verified active revision must
+                # exist before this method can enqueue or alter anything.
+                or self._active_revision_provider is None
             ):
                 raise SelfUpdateError("Original target/A7 owner admission unavailable")
         installed_commit = self._installed_commit()

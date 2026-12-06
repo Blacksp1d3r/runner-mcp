@@ -12,6 +12,10 @@ import unittest
 from unittest import mock
 
 from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
+from runner_mcp.self_update_activation import (
+    OriginalOwnerActivationAdapter,
+    OriginalOwnerHandoffDenied,
+)
 
 BASELINE = "a" * 40
 OTHER = "b" * 40
@@ -124,6 +128,152 @@ class StrictOwnerReadinessTest(unittest.TestCase):
         self.assertIs(state["self_update_ready"], True)
         self.assertIs(state["candidate_owner_admission_required"], False)
 
+
+
+class OriginalOwnerActivationAdapterTest(unittest.TestCase):
+    """Real source callback compatibility, synthetic readers, zero native I/O."""
+
+    def setUp(self) -> None:
+        self.job_id = "1" * 32
+        self.target = "b" * 40
+        self.baseline = "a" * 40
+        self.transaction = {
+            "job_id": self.job_id,
+            "target_commit": self.target,
+            "baseline_commit": self.baseline,
+            "rollback_capable": True,
+            "baseline_wheel_sha256": "c" * 64,
+        }
+        self.job = {
+            "job_id": self.job_id,
+            "commit": self.target,
+            "state": "completed",
+        }
+        self.marker = self.target
+        self.calls: list[tuple[str, str]] = []
+        self.epoch_allowed = True
+        self.read_count = 0
+
+    def owner(self, *, change_on_second_read: bool = False):
+        def transaction():
+            self.read_count += 1
+            result = dict(self.transaction)
+            if change_on_second_read and self.read_count >= 2:
+                result["baseline_commit"] = "d" * 40
+            return result
+
+        return OriginalOwnerActivationAdapter(
+            read_original_pending_transaction=transaction,
+            read_original_completed_job=lambda _job_id: dict(self.job),
+            read_original_server_marker=lambda: self.marker,
+            revalidate_original_effect_epoch=lambda *_args: self.epoch_allowed,
+            submit_original_durable_four_role_handoff=lambda job_id, target: (
+                self.calls.append((job_id, target))
+                or {"state": "synthetic-handoff-only"}
+            ),
+        )
+
+    def scope(self):
+        return (
+            mock.patch(
+                "runner_mcp.self_update_activation.os.geteuid",
+                return_value=1001,
+            ),
+            mock.patch(
+                "runner_mcp.self_update_activation.os.uname",
+                return_value=types.SimpleNamespace(nodename="github-runner"),
+            ),
+        )
+
+    def test_existing_first_and_second_signatures_forward_exact_pair(self):
+        adapter = self.owner()
+        with self.scope()[0], self.scope()[1]:
+            self.assertEqual(adapter()["state"], "synthetic-handoff-only")
+            self.assertEqual(
+                adapter(self.job_id, self.target)["state"], "synthetic-handoff-only"
+            )
+        self.assertEqual(self.calls, [(self.job_id, self.target)] * 2)
+
+    def test_wrong_host_or_uid_denied_before_reader(self):
+        adapter = self.owner()
+        with mock.patch(
+            "runner_mcp.self_update_activation.os.geteuid", return_value=1000
+        ):
+            with self.assertRaises(OriginalOwnerHandoffDenied):
+                adapter()
+        with (
+            mock.patch(
+                "runner_mcp.self_update_activation.os.geteuid", return_value=1001
+            ),
+            mock.patch(
+                "runner_mcp.self_update_activation.os.uname",
+                return_value=types.SimpleNamespace(nodename="foreign-host"),
+            ),
+        ):
+            with self.assertRaises(OriginalOwnerHandoffDenied):
+                adapter()
+        self.assertEqual(self.read_count, 0)
+        self.assertEqual(self.calls, [])
+
+    def test_invalid_five_port_constructor_denies(self):
+        with self.assertRaises(OriginalOwnerHandoffDenied):
+            OriginalOwnerActivationAdapter(
+                read_original_pending_transaction=lambda: None,
+                read_original_completed_job=lambda _id: None,
+                read_original_server_marker=lambda: None,
+                revalidate_original_effect_epoch=lambda *_a: True,
+                submit_original_durable_four_role_handoff=None,
+            )
+
+    def test_mismatches_and_missing_live_epoch_denied(self):
+        def exercise(modifier, label):
+            self.setUp()
+            modifier()
+            adapter = self.owner()
+            with self.scope()[0], self.scope()[1]:
+                with self.subTest(case=label):
+                    with self.assertRaises(OriginalOwnerHandoffDenied):
+                        adapter()
+            self.assertEqual(self.calls, [])
+
+        exercise(
+            lambda: self.transaction.update(rollback_capable=False),
+            "rollback unavailable",
+        )
+        exercise(
+            lambda: self.transaction.update(baseline_commit=None),
+            "baseline unavailable",
+        )
+        exercise(
+            lambda: self.transaction.update(baseline_wheel_sha256="bad"),
+            "recovery wheel digest",
+        )
+        exercise(lambda: self.job.update(state="failed"), "unfinished job")
+        exercise(lambda: setattr(self, "marker", "d" * 40), "wrong marker")
+        exercise(lambda: setattr(self, "epoch_allowed", False), "epoch denied")
+
+    def test_wrong_pinned_argument_or_arity_denied(self):
+        adapter = self.owner()
+        with self.scope()[0], self.scope()[1]:
+            for args in (
+                ("f" * 32, self.target),
+                (self.job_id, "f" * 40),
+                (self.job_id,),
+                ("bad", self.target),
+            ):
+                with self.subTest(args=args), self.assertRaises(
+                    OriginalOwnerHandoffDenied
+                ):
+                    adapter(*args)
+        self.assertEqual(self.calls, [])
+
+    def test_second_custody_read_drift_blocks_handoff(self):
+        adapter = self.owner(change_on_second_read=True)
+        with self.scope()[0], self.scope()[1]:
+            with self.assertRaises(OriginalOwnerHandoffDenied):
+                adapter(self.job_id, self.target)
+        self.assertEqual(self.read_count, 2)
+        self.assertEqual(self.calls, [])
 
 if __name__ == "__main__":
     unittest.main()

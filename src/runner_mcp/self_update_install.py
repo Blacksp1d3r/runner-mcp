@@ -212,6 +212,19 @@ class OriginalCommittedActivation:
     a7_committed_digest: str
     serving_generation_digest: str
     owner_epoch: str
+    # Original AF585 F35 API-only result / ACK / after-ACK GET correlation.
+    # These are mandatory owner-verified fields, never an MCP/public assertion.
+    f35_plan_digest: str
+    f35_request_id: str
+    f35_result_digest: str
+    f35_result_version: int
+    f35_ack_request_id: str
+    f35_ack_result_digest: str
+    f35_ack_result_version: int
+    f35_post_ack_request_id: str
+    f35_post_ack_result_digest: str
+    f35_post_ack_result_version: int
+    f35_post_ack_requester_acknowledged: bool
     sql_terminal_state: str
     requester_ack_state: str
     a7_state: str
@@ -221,8 +234,42 @@ def _validate_committed_activation(proof: OriginalCommittedActivation) -> None:
     if type(proof) is not OriginalCommittedActivation:
         raise PackageInstallError("Original A7 committed owner receipt unavailable")
     raw = asdict(proof)
+    f35_non_string = frozenset({
+        "f35_result_version", "f35_ack_result_version",
+        "f35_post_ack_result_version", "f35_post_ack_requester_acknowledged",
+    })
+    expected_f35_request_id = (
+        "f35:api:" + proof.f35_plan_digest[:32]
+        if type(proof.f35_plan_digest) is str else None
+    )
     if (
-        any(type(value) is not str for value in raw.values())
+        any(
+            type(value) is not str
+            for key, value in raw.items() if key not in f35_non_string
+        )
+        or type(proof.f35_post_ack_requester_acknowledged) is not bool
+        or proof.f35_post_ack_requester_acknowledged is not True
+        or any(
+            type(raw[key]) is not int or raw[key] < 1
+            for key in (
+                "f35_result_version", "f35_ack_result_version",
+                "f35_post_ack_result_version",
+            )
+        )
+        or any(
+            _SHA256_RE.fullmatch(raw[key]) is None
+            for key in (
+                "f35_plan_digest", "f35_result_digest",
+                "f35_ack_result_digest", "f35_post_ack_result_digest",
+            )
+        )
+        or proof.f35_request_id != expected_f35_request_id
+        or proof.f35_ack_request_id != expected_f35_request_id
+        or proof.f35_post_ack_request_id != expected_f35_request_id
+        or proof.f35_result_digest != proof.f35_ack_result_digest
+        or proof.f35_result_digest != proof.f35_post_ack_result_digest
+        or proof.f35_result_version != proof.f35_ack_result_version
+        or proof.f35_result_version != proof.f35_post_ack_result_version
         or _JOB_ID_RE.fullmatch(proof.job_id) is None
         or _COMMIT_RE.fullmatch(proof.target_commit) is None
         or _COMMIT_RE.fullmatch(proof.baseline_commit) is None

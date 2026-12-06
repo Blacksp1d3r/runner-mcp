@@ -192,6 +192,11 @@ def test_original_owner_recovery_refuses_mutated_plan_and_digest() -> None:
         replace(plan, original_sha256="0" * 64),
         replace(plan, candidate_sha256="0" * 64),
         replace(plan, candidate_override=plan.original_override),
+        replace(
+            plan,
+            candidate_override=plan.original_override,
+            candidate_sha256=plan.original_sha256,
+        ),
         replace(plan, original_override=b"other"),
         replace(plan, change_scope="qualification_override"),
         replace(plan, activation_authorized=True),

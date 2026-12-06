@@ -225,6 +225,13 @@ class OriginalCommittedActivation:
     f35_post_ack_result_digest: str
     f35_post_ack_result_version: int
     f35_post_ack_requester_acknowledged: bool
+    f35_operation: str
+    f35_requested_by_subject: str
+    f35_requested_by_auth_strength: str
+    f35_terminal_state: str
+    f35_result_code: str
+    f35_post_ack_terminal_state: str
+    f35_post_ack_result_code: str
     sql_terminal_state: str
     requester_ack_state: str
     a7_state: str
@@ -270,6 +277,13 @@ def _validate_committed_activation(proof: OriginalCommittedActivation) -> None:
         or proof.f35_result_digest != proof.f35_post_ack_result_digest
         or proof.f35_result_version != proof.f35_ack_result_version
         or proof.f35_result_version != proof.f35_post_ack_result_version
+        or proof.f35_operation != "f35_api_only_mpn_serving"
+        or proof.f35_requested_by_subject != "runner:control"
+        or proof.f35_requested_by_auth_strength != "machine"
+        or proof.f35_terminal_state != "completed"
+        or proof.f35_result_code != "ok"
+        or proof.f35_post_ack_terminal_state != "completed"
+        or proof.f35_post_ack_result_code != "ok"
         or _JOB_ID_RE.fullmatch(proof.job_id) is None
         or _COMMIT_RE.fullmatch(proof.target_commit) is None
         or _COMMIT_RE.fullmatch(proof.baseline_commit) is None

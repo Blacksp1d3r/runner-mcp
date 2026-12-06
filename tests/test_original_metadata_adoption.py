@@ -14,6 +14,7 @@ from runner_mcp.original_metadata_adoption import (
     MetadataAdoptionDenied,
     MetadataAdoptionLease,
     adopt_original_metadata_pair,
+    recover_interrupted_original_metadata_pair,
 )
 
 OLD = 'a' * 40
@@ -38,10 +39,17 @@ class FakeNativeA7:
         self.fail_paired = False
         self.fail_guard_after_replace = False
         self.recovery_called = False
+        self.pending_recovery = False
 
     def begin(self, lease):
         self.calls.append('begin')
+        if not self.disabled:
+            self.pending_recovery = True
         return not self.disabled
+
+    def recovery_pending(self, lease):
+        self.calls.append('recovery_pending')
+        return self.pending_recovery
 
     def guard(self, lease):
         self.calls.append('guard')
@@ -268,6 +276,93 @@ class PairTests(unittest.TestCase):
         self.assertTrue(self.owner.recover(self.lease))
         self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
         self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
+
+    def reentry(self, **kw):
+        return recover_interrupted_original_metadata_pair(
+            original_owner_config_dir=kw.get('path', self.path),
+            lease=kw.get('lease', self.lease),
+            native_a7_owner=kw.get('owner', self.owner),
+        )
+
+    def _abort_between_metadata_replacements(self):
+        counter = [0]
+
+        def guard(_lease):
+            counter[0] += 1
+            if counter[0] == 3:
+                raise KeyboardInterrupt('simulated death after first rename')
+            return True
+
+        self.owner.guard = guard
+        with self.assertRaises(KeyboardInterrupt):
+            self.call()
+        self.assertNotEqual(
+            (self.path/'self-update-compatibility.json').read_bytes(), self.c
+        )
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+
+    def test_native_reentry_recovers_torn_pair_before_next_update(self):
+        self._abort_between_metadata_replacements()
+        self.assertTrue(self.owner.pending_recovery)
+        self.reentry()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+        self.assertIn('recovery_pending', self.owner.calls)
+        self.assertNotIn('paired', self.owner.calls)
+
+    def test_native_reentry_without_native_pending_intent_denied(self):
+        with self.assertRaisesRegex(MetadataAdoptionDenied, 'no exact interrupted'):
+            self.reentry()
+        self.assertFalse(self.owner.recovery_called)
+
+    def test_native_reentry_missing_native_pending_port_denied(self):
+        self.owner.recovery_pending = None
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.reentry()
+        self.assertFalse(self.owner.recovery_called)
+
+    def test_native_reentry_native_refusal_keeps_torn_state(self):
+        self._abort_between_metadata_replacements()
+        self.owner.recover = lambda _lease: False
+        with self.assertRaisesRegex(MetadataAdoptionDenied, 'recovery denied'):
+            self.reentry()
+        self.assertNotEqual(
+            (self.path/'self-update-compatibility.json').read_bytes(), self.c
+        )
+
+    def test_native_reentry_lying_true_needs_both_original_hashes(self):
+        self._abort_between_metadata_replacements()
+        self.owner.recover = lambda _lease: True
+        with self.assertRaisesRegex(MetadataAdoptionDenied, 'preimages mismatch'):
+            self.reentry()
+        self.assertNotEqual(
+            (self.path/'self-update-compatibility.json').read_bytes(), self.c
+        )
+
+    def test_native_reentry_wrong_uid_refused_before_owner(self):
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.reentry(lease=replace(self.lease, uid=os.geteuid()+1))
+        self.assertEqual(self.owner.calls, [])
+
+    def test_native_reentry_symlink_config_denied_before_owner_recovery(self):
+        alias = self.path.parent/(self.path.name+'-reentry-link')
+        alias.symlink_to(self.path, target_is_directory=True)
+        self.addCleanup(alias.unlink)
+        self.owner.pending_recovery = True
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.reentry(path=alias)
+        self.assertFalse(self.owner.recovery_called)
+
+    def test_hardlinked_original_preimage_refused_before_native_begin(self):
+        os.link(
+            self.path/'self-update-state.json',
+            self.path/'original-metadata-hardlink',
+        )
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertEqual(self.owner.calls, [])
 
 
 if __name__ == '__main__':

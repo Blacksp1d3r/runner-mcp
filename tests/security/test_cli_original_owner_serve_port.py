@@ -14,7 +14,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from runner_mcp.active_build_provenance import ActiveBuildOwnerInputs
-from runner_mcp.cli import OriginalOwnerServePort, build_parser, cmd_serve
+from runner_mcp.cli import (
+    OriginalOwnerServePort,
+    build_parser,
+    cmd_serve,
+    main_from_original_owner,
+)
 from runner_mcp.onboarding import OnboardingError
 
 
@@ -97,6 +102,46 @@ class OriginalOwnerServePortTest(unittest.TestCase):
         self.assertIs(supplied["active_build_owner"], port.active_build_owner)
         self.assertTrue(supplied["self_update_retain_activation_baseline"])
         # These synthetic callbacks were passed by identity, not ever invoked.
+
+
+    def test_original_manager_private_entry_forwards_same_instance_and_argv(self) -> None:
+        port = self._synthetic_port()
+        with patch("runner_mcp.cli.cmd_serve", return_value=0) as dispatch:
+            result = main_from_original_owner(
+                [
+                    "--config-dir", "/original/private",
+                    "serve", "--host", "127.0.0.1", "--port", "8000",
+                ],
+                original_owner_port=port,
+            )
+        self.assertEqual(result, 0)
+        dispatch.assert_called_once()
+        actual_args = dispatch.call_args.args[0]
+        self.assertEqual(actual_args.config_dir, "/original/private")
+        self.assertEqual(actual_args.host, "127.0.0.1")
+        self.assertEqual(actual_args.port, 8000)
+        self.assertIs(dispatch.call_args.kwargs["original_owner_port"], port)
+
+    def test_original_manager_private_entry_rejects_non_server_cli(self) -> None:
+        port = self._synthetic_port()
+        with (
+            patch("runner_mcp.cli.cmd_serve") as dispatch,
+            self.assertRaisesRegex(OnboardingError, "restricted to serve"),
+        ):
+            main_from_original_owner(
+                ["agent-bus", "status"], original_owner_port=port,
+            )
+        dispatch.assert_not_called()
+
+    def test_original_manager_private_entry_denies_missing_port_before_parse(self) -> None:
+        with (
+            patch("runner_mcp.cli.build_parser") as parser,
+            self.assertRaisesRegex(OnboardingError, "owner port unavailable"),
+        ):
+            main_from_original_owner(
+                ["serve"], original_owner_port=None,  # type: ignore[arg-type]
+            )
+        parser.assert_not_called()
 
     def test_incomplete_private_port_fails_before_runtime_setup(self) -> None:
         port = self._synthetic_port()

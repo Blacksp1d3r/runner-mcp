@@ -266,6 +266,42 @@ def plan_original_server_override_swap(
     )
 
 
+
+
+def original_server_recovery_preimage(
+    *,
+    plan: QualificationOverrideSwapPlan,
+    observed_override: bytes,
+) -> bytes:
+    """Supply the exact original preimage ONLY from the qualified candidate.
+
+    The approved original owner must independently ensure the A7 rollback
+    actor is entitled to restore this preimage and that the serving process
+    has returned to the original generation. This does not write unit files,
+    call systemd or mark any transaction committed or recovered.
+    """
+    invalid = "original server recovery preimage is unqualified"
+    if (
+        type(plan) is not QualificationOverrideSwapPlan
+        or plan.change_scope != "one_original_server_execstart_executable"
+        or plan.activation_authorized is not False
+        or plan.rollback_verified is not False
+        or type(plan.original_override) is not bytes
+        or type(plan.candidate_override) is not bytes
+        or type(observed_override) is not bytes
+        or type(plan.original_sha256) is not str
+        or type(plan.candidate_sha256) is not str
+        or not 0 < len(observed_override) <= 8192
+        or hashlib.sha256(plan.original_override).hexdigest()
+        != plan.original_sha256
+        or hashlib.sha256(plan.candidate_override).hexdigest()
+        != plan.candidate_sha256
+        or not hmac.compare_digest(observed_override, plan.candidate_override)
+    ):
+        raise AutostartError(invalid)
+    return plan.original_override
+
+
 @dataclass(frozen=True, slots=True)
 class AutostartStatus:
     component: str

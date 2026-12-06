@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import tempfile
 import unittest
 from dataclasses import replace
@@ -92,6 +93,7 @@ class PairTests(unittest.TestCase):
             job_id='1'*32, target_commit=NEW, owner_epoch='epoch:A',
             prior_state_sha256=sha(self.s), prior_compatibility_sha256=sha(self.c),
             next_compatibility_sha256=sha(encoded(CONTRACT)), uid=os.geteuid(),
+            owner_hostname=socket.gethostname().split('.', 1)[0],
         )
         self.owner = FakeNativeA7(self.path, self.s, self.c)
 
@@ -362,6 +364,21 @@ class PairTests(unittest.TestCase):
         )
         with self.assertRaises(MetadataAdoptionDenied):
             self.call()
+        self.assertEqual(self.owner.calls, [])
+
+
+    def test_native_reentry_wrong_original_host_denied_before_owner(self):
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.reentry(
+                lease=replace(self.lease, owner_hostname='wrong-other-host')
+            )
+        self.assertEqual(self.owner.calls, [])
+
+    def test_adoption_wrong_original_host_denied_before_begin(self):
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call(
+                lease=replace(self.lease, owner_hostname='wrong-other-host')
+            )
         self.assertEqual(self.owner.calls, [])
 
 

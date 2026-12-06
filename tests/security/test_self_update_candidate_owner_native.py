@@ -100,6 +100,13 @@ def original_commit() -> OriginalCommittedActivation:
         f35_post_ack_result_digest="b" * 64,
         f35_post_ack_result_version=2,
         f35_post_ack_requester_acknowledged=True,
+        f35_operation="f35_api_only_mpn_serving",
+        f35_requested_by_subject="runner:control",
+        f35_requested_by_auth_strength="machine",
+        f35_terminal_state="completed",
+        f35_result_code="ok",
+        f35_post_ack_terminal_state="completed",
+        f35_post_ack_result_code="ok",
         sql_terminal_state="TERMINAL",
         requester_ack_state="DURABLE",
         a7_state="COMMITTED",
@@ -313,12 +320,19 @@ class A7OwnerLockedFinalization(unittest.TestCase):
             "f35_ack_result_version": 1,
             "f35_post_ack_result_version": 1,
             "f35_post_ack_requester_acknowledged": False,
+            "f35_operation": "runtime_doctor",
+            "f35_requested_by_subject": "runner:other",
+            "f35_requested_by_auth_strength": "human",
+            "f35_terminal_state": "failed",
+            "f35_result_code": "restored_original",
+            "f35_post_ack_terminal_state": "failed",
+            "f35_post_ack_result_code": "reconcile_required",
         }
         for field, malformed in bad.items():
             with self.subTest(field=field):
                 changed = replace(proof, **{field: malformed})
                 with self.assertRaisesRegex(
-                    PackageInstallError, "original A7 committed owner receipt invalid"
+                    PackageInstallError, "Original A7 committed owner receipt invalid"
                 ):
                     self.installer.finalize_original_a7_commit(
                         original_owner_receipt=changed, jobs_root=self.jobs,
@@ -335,7 +349,7 @@ class A7OwnerLockedFinalization(unittest.TestCase):
         ):
             with self.subTest(invalid_type=field):
                 with self.assertRaisesRegex(
-                    PackageInstallError, "original A7 committed owner receipt invalid"
+                    PackageInstallError, "Original A7 committed owner receipt invalid"
                 ):
                     self.installer.finalize_original_a7_commit(
                         original_owner_receipt=replace(proof, **{field: malformed}),

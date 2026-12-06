@@ -58,7 +58,7 @@ class OriginalOwnerServePortTest(unittest.TestCase):
             target_approval_reader=lambda: None,
             committed_activation_reader=lambda: None,
             activation_scheduler=lambda: None,
-            finalization_registrar=lambda _finalize: None,
+            finalization_registrar=lambda _finalize: True,
             active_build_owner=ActiveBuildOwnerInputs(
                 receipt=Path("/unused/receipt"),
                 wheel=Path("/unused/wheel"),

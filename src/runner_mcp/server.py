@@ -480,7 +480,7 @@ def harden_mcp_argument_validation() -> None:
 
 def _register_original_owner_finalizer(
     *,
-    registrar: Callable[[Callable[[], dict[str, str]]], object] | None,
+    registrar: Callable[[Callable[[], dict[str, str]]], bool] | None,
     manager: SelfUpdateManager,
     retain_activation_baseline: bool,
     activation_scheduler: Callable[[], object] | None,
@@ -504,7 +504,9 @@ def _register_original_owner_finalizer(
         and callable(committed_reader)
     ):
         raise ValueError("Original owner finalization registration incomplete")
-    registrar(manager.finalize_original_committed_activation)
+    acknowledged = registrar(manager.finalize_original_committed_activation)
+    if acknowledged is not True:
+        raise ValueError("Original owner finalization registration unconfirmed")
 
 
 def build_mcp(
@@ -519,7 +521,7 @@ def build_mcp(
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
     self_update_owner_finalization_registrar: (
-        Callable[[Callable[[], dict[str, str]]], object] | None
+        Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
@@ -4342,7 +4344,7 @@ def create_app(
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
     self_update_owner_finalization_registrar: (
-        Callable[[Callable[[], dict[str, str]]], object] | None
+        Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,

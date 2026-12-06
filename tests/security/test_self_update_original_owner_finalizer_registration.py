@@ -14,7 +14,7 @@ from runner_mcp.server import _register_original_owner_finalizer
 
 class OwnerCommitRegistrationTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.registrar = Mock()
+        self.registrar = Mock(return_value=True)
         self.finalize = Mock()
         self.manager = SimpleNamespace(
             finalize_original_committed_activation=self.finalize
@@ -47,6 +47,16 @@ class OwnerCommitRegistrationTest(unittest.TestCase):
         self.target_reader.assert_not_called()
         self.committed_reader.assert_not_called()
         self.activation.assert_not_called()
+
+    def test_owner_registrar_must_ack_exact_success(self) -> None:
+        for missing_ack in (None, False, 1, "true", {}, []):
+            self.registrar.reset_mock(return_value=True)
+            self.registrar.return_value = missing_ack
+            with self.subTest(result=missing_ack):
+                with self.assertRaisesRegex(ValueError, "registration unconfirmed"):
+                    self._register()
+                self.registrar.assert_called_once_with(self.finalize)
+                self.finalize.assert_not_called()
 
     def test_partial_or_malformed_owner_port_is_denied_before_registration(self) -> None:
         invalid_cases = (

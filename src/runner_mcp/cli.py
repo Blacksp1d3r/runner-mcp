@@ -175,7 +175,7 @@ class OriginalOwnerServePort:
     target_approval_reader: Callable[[], OriginalTargetApproval]
     committed_activation_reader: Callable[[], OriginalCommittedActivation]
     activation_scheduler: Callable[[], object]
-    finalization_registrar: Callable[[Callable[[], dict[str, str]]], object]
+    finalization_registrar: Callable[[Callable[[], dict[str, str]]], bool]
     active_build_owner: ActiveBuildOwnerInputs
 
 

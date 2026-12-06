@@ -1,0 +1,274 @@
+"""Isolated original-owner metadata pair failure tests; no host/prod effects."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from runner_mcp.original_metadata_adoption import (
+    MetadataAdoptionDenied,
+    MetadataAdoptionLease,
+    adopt_original_metadata_pair,
+)
+
+OLD = 'a' * 40
+NEW = 'b' * 40
+CONTRACT = {'schema': 1, 'unit': 'original', 'version': 241}
+
+
+def encoded(data):
+    return json.dumps(data, sort_keys=True, separators=(',', ':')).encode()
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class FakeNativeA7:
+    def __init__(self, path, raw1, raw2):
+        self.path = path
+        self.old = (raw1, raw2)
+        self.calls = []
+        self.disabled = False
+        self.fail_paired = False
+        self.fail_guard_after_replace = False
+        self.recovery_called = False
+
+    def begin(self, lease):
+        self.calls.append('begin')
+        return not self.disabled
+
+    def guard(self, lease):
+        self.calls.append('guard')
+        if self.fail_guard_after_replace and len(self.calls) >= 5:
+            return False
+        return not self.disabled
+
+    def paired(self, lease):
+        self.calls.append('paired')
+        return not self.fail_paired
+
+    def recover(self, lease):
+        self.calls.append('recover')
+        self.recovery_called = True
+        for name, old in zip(
+            ['self-update-state.json', 'self-update-compatibility.json'], self.old
+        ):
+            target = self.path / name
+            target.write_bytes(old)
+            target.chmod(0o600)
+        return True
+
+
+class PairTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(prefix='mcp341-pair-test-')
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name)
+        self.path.chmod(0o700)
+        self.s = encoded({'commit': OLD, 'legacy': True})
+        self.c = encoded({'schema': 1, 'legacy': 'different'})
+        for name, data in zip(
+            ['self-update-state.json', 'self-update-compatibility.json'],
+            [self.s, self.c],
+        ):
+            p = self.path / name
+            p.write_bytes(data)
+            p.chmod(0o600)
+        self.lease = MetadataAdoptionLease(
+            job_id='1'*32, target_commit=NEW, owner_epoch='epoch:A',
+            prior_state_sha256=sha(self.s), prior_compatibility_sha256=sha(self.c),
+            next_compatibility_sha256=sha(encoded(CONTRACT)), uid=os.geteuid(),
+        )
+        self.owner = FakeNativeA7(self.path, self.s, self.c)
+
+    def call(self, **kw):
+        return adopt_original_metadata_pair(
+            original_owner_config_dir=self.path,
+            lease=kw.get('lease', self.lease),
+            contract=kw.get('contract', CONTRACT),
+            native_a7_owner=kw.get('owner', self.owner),
+            independent_active_revision=kw.get('active', NEW),
+        )
+
+    def test_normal_paired_with_external_a7_not_committed(self):
+        self.call()
+        state = json.loads((self.path / 'self-update-state.json').read_bytes())
+        self.assertEqual(state['commit'], NEW)
+        compatibility = json.loads(
+            (self.path / 'self-update-compatibility.json').read_bytes()
+        )
+        self.assertEqual(compatibility, CONTRACT)
+        self.assertIn('paired', self.owner.calls)
+        self.assertNotIn('recover', self.owner.calls)
+        self.assertEqual(len([p for p in self.path.iterdir() if p.suffix == '.tmp']), 0)
+
+    def test_bad_running_revision_cannot_begin(self):
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call(active=OLD)
+        self.assertEqual(self.owner.calls, [])
+
+    def test_wrong_service_uid_cannot_begin(self):
+        wrong = replace(self.lease, uid=os.geteuid() + 1)
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call(lease=wrong)
+        self.assertEqual(self.owner.calls, [])
+
+    def test_wrong_old_pin_cannot_begin(self):
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call(lease=replace(self.lease, prior_compatibility_sha256='0'*64))
+        self.assertEqual(self.owner.calls, [])
+
+    def test_wrong_contract_cannot_begin(self):
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call(contract={'schema': 1, 'different': True})
+        self.assertEqual(self.owner.calls, [])
+
+    def test_native_begin_denied_keeps_originals(self):
+        self.owner.disabled = True
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
+    def test_preexisting_symlink_prevents_adoption(self):
+        p = self.path/'self-update-state.json'
+        p.unlink()
+        p.symlink_to(self.path/'not-present')
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertEqual(self.owner.calls, [])
+        self.assertTrue(p.is_symlink())
+
+    def test_preexisting_foreign_temp_unmodified(self):
+        p = self.path/'.self-update-state.json.owner-deadbeef.tmp'
+        p.write_bytes(b'PRESERVE')
+        self.call()
+        self.assertEqual(p.read_bytes(), b'PRESERVE')
+
+    def test_guard_deny_before_first_write(self):
+        # External owner validates preimages/epoch but withdraws permit before effect.
+        original_guard = self.owner.guard
+        count = [0]
+        def guard(lease):
+            count[0] += 1
+            return count[0] < 2 and original_guard(lease)
+        self.owner.guard = guard
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+        self.assertNotIn('paired', self.owner.calls)
+
+    def test_guard_revoked_between_writes_calls_native_recover(self):
+        guard_counter = [0]
+        def guard(_lease):
+            guard_counter[0] += 1
+            return guard_counter[0] < 3
+        self.owner.guard = guard
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertNotIn('paired', self.owner.calls)
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
+    def test_second_replace_failure_invokes_native_recover(self):
+        real_replace = os.replace
+        counter = [0]
+        def replace(src, dst, **kw):
+            counter[0] += 1
+            if counter[0] == 2:
+                raise OSError('injected state-replace failure')
+            return real_replace(src, dst, **kw)
+        with (
+            patch('runner_mcp.original_metadata_adoption.os.replace', side_effect=replace),
+            self.assertRaises(MetadataAdoptionDenied),
+        ):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
+    def test_paired_failure_invokes_native_recover_and_no_false_success(self):
+        self.owner.fail_paired = True
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
+    def test_native_recovery_false_is_not_success(self):
+        self.owner.fail_paired = True
+        def recover_declines(_lease):
+            self.owner.recovery_called = True
+            return False
+        self.owner.recover = recover_declines
+        with self.assertRaisesRegex(
+            MetadataAdoptionDenied, 'native recovery not verified'
+        ):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertNotEqual(
+            (self.path/'self-update-state.json').read_bytes(), self.s
+        )
+
+    def test_native_recovery_true_without_preimage_restoration_is_refused(self):
+        self.owner.fail_paired = True
+        def recover_lies(_lease):
+            self.owner.recovery_called = True
+            return True
+        self.owner.recover = recover_lies
+        with self.assertRaisesRegex(
+            MetadataAdoptionDenied, 'native recovery not verified'
+        ):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertNotEqual(
+            (self.path/'self-update-compatibility.json').read_bytes(), self.c
+        )
+
+    def test_retry_after_success_refused_without_forging_new_baseline(self):
+        self.call()
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertEqual(self.owner.calls.count('begin'), 1)
+
+    def test_symlink_config_dir_denied(self):
+        alias = self.path.parent/(self.path.name+'-alias')
+        alias.symlink_to(self.path, target_is_directory=True)
+        self.addCleanup(alias.unlink)
+        with self.assertRaises(MetadataAdoptionDenied):
+            adopt_original_metadata_pair(
+                original_owner_config_dir=alias,
+                lease=self.lease,contract=CONTRACT,
+                native_a7_owner=self.owner,independent_active_revision=NEW)
+        self.assertEqual(self.owner.calls, [])
+
+    def test_external_native_recovery_can_replay_after_abrupt_process_death(self):
+        # KeyboardInterrupt is intentionally not an Exception: reproduces abrupt
+        # interpreter termination between two independently durable renames.
+        count = [0]
+        def guard(_lease):
+            count[0] += 1
+            if count[0] == 3:
+                raise KeyboardInterrupt('simulated abrupt death after first rename')
+            return True
+        self.owner.guard = guard
+        with self.assertRaises(KeyboardInterrupt):
+            self.call()
+        self.assertNotEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        # Original independently armed A7 owns this recovery, not this module.
+        self.assertTrue(self.owner.recover(self.lease))
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
+
+if __name__ == '__main__':
+    unittest.main()

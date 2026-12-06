@@ -13,7 +13,6 @@ from unittest import mock
 
 from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
 
-
 BASELINE = "a" * 40
 OTHER = "b" * 40
 
@@ -53,17 +52,17 @@ class StrictOwnerReadinessTest(unittest.TestCase):
         with (
             mock.patch("runner_mcp.self_update.version", return_value="0.1.241"),
             mock.patch("runner_mcp.self_update.restart_pending_count", return_value=0),
-            patch.object(SelfUpdateManager, "_installed_commit", return_value=installed_commit),
-            patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
-            patch.object(SelfUpdateManager, "_source_baseline_status", return_value=(
+            mock.patch.object(SelfUpdateManager, "_installed_commit", return_value=installed_commit),
+            mock.patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
+            mock.patch.object(SelfUpdateManager, "_source_baseline_status", return_value=(
                 installed_commit if source_aligned else OTHER,
                 source_aligned,
             )),
-            patch.object(SelfUpdateManager, "_project_config", return_value=object()),
-            patch.object(SelfUpdateManager, "_restart_preflight", return_value=(
+            mock.patch.object(SelfUpdateManager, "_project_config", return_value=object()),
+            mock.patch.object(SelfUpdateManager, "_restart_preflight", return_value=(
                 True, True, "systemd-user",
             )),
-            patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
+            mock.patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
         ):
             return manager.runtime_status()
 
@@ -106,12 +105,12 @@ class StrictOwnerReadinessTest(unittest.TestCase):
             assert_project_action_allowed=lambda *_args, **_kw: None
         )
         with (
-            patch.object(SelfUpdateManager, "_project_config", return_value=(
+            mock.patch.object(SelfUpdateManager, "_project_config", return_value=(
                 types.SimpleNamespace(environment="test")
             )),
-            patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
-            patch.object(SelfUpdateManager, "_restart_ready", return_value=True),
-            patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
+            mock.patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
+            mock.patch.object(SelfUpdateManager, "_restart_ready", return_value=True),
+            mock.patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
             self.assertRaisesRegex(SelfUpdateError, "owner admission unavailable"),
         ):
             manager.start(BASELINE)

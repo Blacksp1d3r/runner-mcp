@@ -196,11 +196,13 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
 
     def test_wrong_host_or_uid_denied_before_reader(self):
         adapter = self.owner()
-        with mock.patch(
-            "runner_mcp.self_update_activation.os.geteuid", return_value=1000
+        with (
+            mock.patch(
+                "runner_mcp.self_update_activation.os.geteuid", return_value=1000
+            ),
+            self.assertRaises(OriginalOwnerHandoffDenied),
         ):
-            with self.assertRaises(OriginalOwnerHandoffDenied):
-                adapter()
+            adapter()
         with (
             mock.patch(
                 "runner_mcp.self_update_activation.os.geteuid", return_value=1001
@@ -209,9 +211,9 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
                 "runner_mcp.self_update_activation.os.uname",
                 return_value=types.SimpleNamespace(nodename="foreign-host"),
             ),
+            self.assertRaises(OriginalOwnerHandoffDenied),
         ):
-            with self.assertRaises(OriginalOwnerHandoffDenied):
-                adapter()
+            adapter()
         self.assertEqual(self.read_count, 0)
         self.assertEqual(self.calls, [])
 
@@ -230,10 +232,13 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
             self.setUp()
             modifier()
             adapter = self.owner()
-            with self.scope()[0], self.scope()[1]:
-                with self.subTest(case=label):
-                    with self.assertRaises(OriginalOwnerHandoffDenied):
-                        adapter()
+            with (
+                self.scope()[0],
+                self.scope()[1],
+                self.subTest(case=label),
+                self.assertRaises(OriginalOwnerHandoffDenied),
+            ):
+                adapter()
             self.assertEqual(self.calls, [])
 
         exercise(
@@ -269,9 +274,12 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
 
     def test_second_custody_read_drift_blocks_handoff(self):
         adapter = self.owner(change_on_second_read=True)
-        with self.scope()[0], self.scope()[1]:
-            with self.assertRaises(OriginalOwnerHandoffDenied):
-                adapter(self.job_id, self.target)
+        with (
+            self.scope()[0],
+            self.scope()[1],
+            self.assertRaises(OriginalOwnerHandoffDenied),
+        ):
+            adapter(self.job_id, self.target)
         self.assertEqual(self.read_count, 2)
         self.assertEqual(self.calls, [])
 

@@ -154,6 +154,115 @@ def plan_qualification_override_swap(
     )
 
 
+
+
+def plan_original_server_override_swap(
+    *,
+    original_override: bytes,
+    expected_original_sha256: str,
+    original_launcher: str,
+    candidate_launcher: str,
+    expected_config_dir: str,
+    expected_port: int,
+) -> QualificationOverrideSwapPlan:
+    """Prepare a byte-reversible swap of the EXISTING original server ExecStart.
+
+    This is deliberately an in-memory plan, not an installer, service manager,
+    rollback actuator or owner credential. The original owner must independently
+    qualify the protected unit/drop-in bytes, release slots, systemd user
+    manager, retained baseline, A7 and original-client ACK. No filesystem,
+    environment, process, network or systemctl operation occurs here.
+
+    Only the two exact documented original runner-mcp server ExecStart formats
+    are accepted. Unknown overrides and unexpected directives fail closed.
+    """
+    invalid = "original server override plan is unqualified"
+    if (
+        type(original_override) is not bytes
+        or not 0 < len(original_override) <= 8192
+        or type(expected_original_sha256) is not str
+        or re.fullmatch(r"[0-9a-f]{64}", expected_original_sha256) is None
+        or not _fixed_runner_mcp_launcher(original_launcher)
+        or not _fixed_runner_mcp_launcher(candidate_launcher)
+        or original_launcher == candidate_launcher
+        or type(expected_config_dir) is not str
+        or re.fullmatch(
+            r"/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*",
+            expected_config_dir,
+        ) is None
+        or any(part in (".", "..") for part in expected_config_dir.split("/"))
+        or type(expected_port) is not int
+        or not 1 <= expected_port <= 65535
+    ):
+        raise AutostartError(invalid)
+    original_digest = hashlib.sha256(original_override).hexdigest()
+    if not hmac.compare_digest(original_digest, expected_original_sha256):
+        raise AutostartError(invalid)
+    try:
+        data = original_override.decode("utf-8", "strict")
+    except UnicodeError as exc:
+        raise AutostartError(invalid) from exc
+    if not data.endswith("\n") or "\r" in data or "\x00" in data:
+        raise AutostartError(invalid)
+    lines = data.splitlines(keepends=True)
+    effective = [
+        (i, line[:-1])
+        for i, line in enumerate(lines)
+        if line.strip() and not line.lstrip().startswith(("#", ";"))
+    ]
+    if (
+        len(effective) != 3
+        or effective[0][1] != "[Service]"
+        or effective[1][1] != "ExecStart="
+    ):
+        raise AutostartError(invalid)
+    line_index, command = effective[2]
+    suffixes = (
+        f" --config-dir {expected_config_dir} serve "
+        f"--host 127.0.0.1 --port {expected_port}",
+        f' --config-dir "{expected_config_dir}" "serve" '
+        f'"--host" "127.0.0.1" "--port" "{expected_port}"',
+    )
+    accepted_commands = {
+        f"ExecStart={original_launcher}{suffixes[0]}",
+        f'ExecStart="{original_launcher}"{suffixes[1]}',
+    }
+    if command not in accepted_commands:
+        raise AutostartError(invalid)
+
+    # Replace ONLY the already-approved executable. Leave every other byte,
+    # including the protected argument list and original comments, untouched.
+    original_prefix = "ExecStart="
+    command_tail = command[len(original_prefix):]
+    if command_tail.startswith('"'):
+        executable_prefix = f'"{original_launcher}"'
+        replacement = f'"{candidate_launcher}"'
+    else:
+        executable_prefix = original_launcher
+        replacement = candidate_launcher
+    if not command_tail.startswith(executable_prefix):
+        raise AutostartError(invalid)
+    candidate_command = (
+        original_prefix + replacement + command_tail[len(executable_prefix):]
+    )
+    lines[line_index] = candidate_command + "\n"
+    candidate_override = "".join(lines).encode("utf-8")
+    if candidate_override == original_override:
+        raise AutostartError(invalid)
+    lines[line_index] = command + "\n"
+    if "".join(lines).encode("utf-8") != original_override:
+        raise AutostartError(invalid)
+    return QualificationOverrideSwapPlan(
+        original_sha256=original_digest,
+        candidate_sha256=hashlib.sha256(candidate_override).hexdigest(),
+        candidate_override=candidate_override,
+        original_override=original_override,
+        change_scope="one_original_server_execstart_executable",
+        activation_authorized=False,
+        rollback_verified=False,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AutostartStatus:
     component: str

@@ -80,8 +80,14 @@ class OriginalOwnerServePortTest(unittest.TestCase):
         result, supplied = self._invoke(port)
         self.assertEqual(result, 0)
         self.assertIs(supplied["self_update_target_owner_reader"], port.target_approval_reader)
-        self.assertIs(supplied["self_update_committed_owner_reader"], port.committed_activation_reader)
-        self.assertIs(supplied["self_update_server_activation_scheduler"], port.activation_scheduler)
+        self.assertIs(
+            supplied["self_update_committed_owner_reader"],
+            port.committed_activation_reader,
+        )
+        self.assertIs(
+            supplied["self_update_server_activation_scheduler"],
+            port.activation_scheduler,
+        )
         self.assertIs(supplied["active_build_owner"], port.active_build_owner)
         self.assertTrue(supplied["self_update_retain_activation_baseline"])
         # These synthetic callbacks were passed by identity, not ever invoked.
@@ -94,11 +100,11 @@ class OriginalOwnerServePortTest(unittest.TestCase):
             activation_scheduler=None,  # type: ignore[arg-type]
             active_build_owner=port.active_build_owner,
         )
-        with (
-            patch("runner_mcp.cli.read_private_runtime") as read,
-            self.assertRaisesRegex(OnboardingError, "original.*owner port|Original.*owner port"),
-        ):
-            cmd_serve(self.args, original_owner_port=broken)
+        with patch("runner_mcp.cli.read_private_runtime") as read:
+            with self.assertRaisesRegex(
+                OnboardingError, "Original.*owner port"
+            ):
+                cmd_serve(self.args, original_owner_port=broken)
             read.assert_not_called()
 
     def test_cli_cannot_claim_owner_authority_via_arguments(self) -> None:

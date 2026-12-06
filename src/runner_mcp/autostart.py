@@ -219,9 +219,9 @@ def plan_original_server_override_swap(
     line_index, command = effective[2]
     suffixes = (
         f" --config-dir {expected_config_dir} serve "
-        f"--host 127.0.0.1 --port {expected_port}",
+        + f"--host 127.0.0.1 --port {expected_port}",
         f' --config-dir "{expected_config_dir}" "serve" '
-        f'"--host" "127.0.0.1" "--port" "{expected_port}"',
+        + f'"--host" "127.0.0.1" "--port" "{expected_port}"',
     )
     accepted_commands = {
         f"ExecStart={original_launcher}{suffixes[0]}",

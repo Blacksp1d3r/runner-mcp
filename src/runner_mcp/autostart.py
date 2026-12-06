@@ -154,8 +154,6 @@ def plan_qualification_override_swap(
     )
 
 
-
-
 def plan_original_server_override_swap(
     *,
     original_override: bytes,
@@ -173,7 +171,7 @@ def plan_original_server_override_swap(
     manager, retained baseline, A7 and original-client ACK. No filesystem,
     environment, process, network or systemctl operation occurs here.
 
-    Only the two exact documented original runner-mcp server ExecStart formats
+    Only four fixed original runner-mcp server ExecStart quoting combinations
     are accepted. Unknown overrides and unexpected directives fail closed.
     """
     invalid = "original server override plan is unqualified"
@@ -264,8 +262,6 @@ def plan_original_server_override_swap(
         activation_authorized=False,
         rollback_verified=False,
     )
-
-
 
 
 def original_server_recovery_preimage(

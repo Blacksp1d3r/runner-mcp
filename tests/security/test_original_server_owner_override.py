@@ -21,16 +21,21 @@ CONFIG = "/home/fixture/.config/runner-mcp"
 PORT = 8000
 
 
-def _override(*, quoted: bool = False) -> bytes:
+def _override(
+    *, quoted: bool = False, quoted_executable: bool | None = None,
+) -> bytes:
+    if quoted_executable is None:
+        quoted_executable = quoted
+    exe = f'"{OLD}"' if quoted_executable else OLD
     if quoted:
         exec_line = (
-            f'ExecStart="{OLD}" --config-dir "{CONFIG}" '
-            f'"serve" "--host" "127.0.0.1" "--port" "{PORT}"'
+            f'ExecStart={exe} --config-dir "{CONFIG}" '
+            + f'"serve" "--host" "127.0.0.1" "--port" "{PORT}"'
         )
     else:
         exec_line = (
-            f"ExecStart={OLD} --config-dir {CONFIG} "
-            f"serve --host 127.0.0.1 --port {PORT}"
+            f"ExecStart={exe} --config-dir {CONFIG} "
+            + f"serve --host 127.0.0.1 --port {PORT}"
         )
     return (
         "# Original service manager own private override\n"
@@ -59,14 +64,17 @@ def _plan(original: bytes, **overrides):
 
 
 @pytest.mark.parametrize("quoted", [False, True])
+@pytest.mark.parametrize("quoted_executable", [False, True])
 def test_original_server_plan_is_exact_reversible_bytes_without_host_effects(
-    monkeypatch: pytest.MonkeyPatch, quoted: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    quoted: bool,
+    quoted_executable: bool,
 ) -> None:
     def forbidden(*args, **kwargs):
         raise AssertionError("owner planner must not execute a service command")
 
     monkeypatch.setattr(autostart_module.subprocess, "run", forbidden)
-    original = _override(quoted=quoted)
+    original = _override(quoted=quoted, quoted_executable=quoted_executable)
     plan = _plan(original)
     assert plan.original_override == original
     assert plan.original_sha256 == hashlib.sha256(original).hexdigest()

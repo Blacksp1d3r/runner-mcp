@@ -13,7 +13,6 @@ import pytest
 
 from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
 
-
 OLD = "0" * 40
 NEW = "1" * 40
 

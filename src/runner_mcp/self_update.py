@@ -405,7 +405,7 @@ class SelfUpdateManager:
         server_bind_host: str | None = None,
         server_bind_port: int | None = None,
         server_reexec: Callable[[], object] | None = None,
-        server_activation_scheduler: Callable[[], object] | None = None,
+        server_activation_scheduler: Callable[..., object] | None = None,
         restart_delay_seconds: float = 5.0,
         restart_components: Collection[str] | None = None,
         active_revision_provider: Callable[[], str | None] | None = None,
@@ -1351,19 +1351,67 @@ class SelfUpdateManager:
         except (PackageInstallError, OSError, ValueError, TypeError) as exc:
             raise SelfUpdateError("Original A7 commit finalization refused") from exc
 
-    def _schedule_server_restart(self) -> None:
+    def _schedule_server_restart(
+        self, *, job_id: str | None = None, target_commit: str | None = None,
+    ) -> None:
         if self._server_activation_scheduler is not None:
-            # A7 is the only future authority allowed to clear/disarm.
-            # The old HTTP-startup marker MUST survive this handoff,
-            # including a failed/unauthorized HTTP request or no reconnect.
+            # The preexisting non-strict local recovery constructor remains
+            # zero-argument. The ORIGINAL strict owner always receives an
+            # exact job/commit: never ask systemd to activate a stale marker,
+            # a different install transaction or an inferred latest release.
+            original_owner = self._require_authenticated_candidate_admission
+            if original_owner:
+                if (
+                    type(job_id) is not str
+                    or SELF_UPDATE_JOB_ID_RE.fullmatch(job_id) is None
+                    or type(target_commit) is not str
+                    or _COMMIT_RE.fullmatch(target_commit) is None
+                ):
+                    raise SelfUpdateError("Original owner activation job is unbound")
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if (
+                        job is None
+                        or job.commit != target_commit
+                        or job.state is not SelfUpdateJobState.COMPLETED
+                    ):
+                        raise SelfUpdateError("Original owner activation job is unqualified")
+            # A7 alone clears/disarms. Marker and retained recovery transaction
+            # survive any failed or denied callback, including no reconnect.
             def managed_handoff() -> None:
                 time.sleep(self._restart_delay_seconds)
                 try:
-                    if restart_marker_commit(self.config_dir, "server") is not None:
+                    marker = restart_marker_commit(self.config_dir, "server")
+                    if original_owner:
+                        if marker != target_commit:
+                            return
+                        transaction = self._pending_install_transaction()
+                        if (
+                            transaction is None
+                            or transaction.get("job_id") != job_id
+                            or transaction.get("target_commit") != target_commit
+                            or transaction.get("rollback_capable") is not True
+                        ):
+                            return
+                        with self._lock:
+                            job = self._jobs.get(job_id)
+                            if (
+                                job is None
+                                or job.commit != target_commit
+                                or job.state is not SelfUpdateJobState.COMPLETED
+                            ):
+                                return
+                        # This is the EXISTING injected original systemd owner,
+                        # not a new local service manager, updater or GO.
+                        # The owner must independently JIT-check F30/F35/A7,
+                        # perform all FOUR package-sharing original roles and
+                        # retain exact preimages through the original A7 ACK.
+                        self._server_activation_scheduler(job_id, target_commit)
+                    elif marker is not None:
                         self._server_activation_scheduler()
-                except (OSError, RuntimeError, SelfUpdateError):
-                    # Retain the durable marker and baseline. Existing A7
-                    # timeout/recovery, never this thread, decides the result.
+                except (OSError, RuntimeError, SelfUpdateError, TypeError, ValueError):
+                    # An incorrectly wired original owner must not leak a
+                    # background traceback or clear A7's recovery custody.
                     return
 
             threading.Thread(
@@ -1734,7 +1782,7 @@ class SelfUpdateManager:
                     current_step=None,
                     restart_required=True,
                 )
-            self._schedule_server_restart()
+            self._schedule_server_restart(job_id=job_id, target_commit=job.commit)
         except (
             PackageInstallError,
             SelfUpdateError,

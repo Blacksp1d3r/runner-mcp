@@ -483,7 +483,7 @@ def _register_original_owner_finalizer(
     registrar: Callable[[Callable[[], dict[str, str]]], bool] | None,
     manager: SelfUpdateManager,
     retain_activation_baseline: bool,
-    activation_scheduler: Callable[[], object] | None,
+    activation_scheduler: Callable[..., object] | None,
     target_reader: Callable[[], OriginalTargetApproval] | None,
     committed_reader: Callable[[], OriginalCommittedActivation] | None,
 ) -> None:
@@ -517,7 +517,7 @@ def build_mcp(
     secret_values: Mapping[str, str] | None = None,
     self_update_restart_components: frozenset[str] | None = None,
     self_update_retain_activation_baseline: bool = False,
-    self_update_server_activation_scheduler: Callable[[], object] | None = None,
+    self_update_server_activation_scheduler: Callable[..., object] | None = None,
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
     self_update_owner_finalization_registrar: (
@@ -4340,7 +4340,7 @@ def create_app(
     secret_values: Mapping[str, str] | None = None,
     self_update_restart_components: frozenset[str] | None = None,
     self_update_retain_activation_baseline: bool = False,
-    self_update_server_activation_scheduler: Callable[[], object] | None = None,
+    self_update_server_activation_scheduler: Callable[..., object] | None = None,
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
     self_update_owner_finalization_registrar: (

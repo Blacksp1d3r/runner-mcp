@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest import mock
 
-from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
+from runner_mcp.self_update import SelfUpdateError, SelfUpdateJobState, SelfUpdateManager
 from runner_mcp.self_update_activation import (
     OriginalOwnerActivationAdapter,
     OriginalOwnerHandoffDenied,
@@ -119,6 +119,200 @@ class StrictOwnerReadinessTest(unittest.TestCase):
         ):
             manager.start(BASELINE)
         self.assertEqual(manager._jobs, {})
+
+
+    def test_strict_original_service_handoff_binds_exact_job_and_commit(self) -> None:
+        """Only the old injected owner receives the real same-job activation.
+
+        A synthetic in-process fixture is NOT evidence that the actual
+        original service manager, epoch, F35 fence or A7 has been approved.
+        """
+        job_id = "1" * 32
+        target_commit = "2" * 40
+        owner = mock.Mock()
+        self.manager._server_activation_scheduler = owner
+        self.manager._restart_delay_seconds = 1.0
+        self.manager._jobs[job_id] = types.SimpleNamespace(
+            commit=target_commit, state=SelfUpdateJobState.COMPLETED
+        )
+        transaction = {
+            "job_id": job_id,
+            "target_commit": target_commit,
+            "rollback_capable": True,
+        }
+
+        class InlineThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with (
+            mock.patch("runner_mcp.self_update.threading.Thread",
+                       side_effect=InlineThread),
+            mock.patch("runner_mcp.self_update.time.sleep"),
+            mock.patch("runner_mcp.self_update.restart_marker_commit",
+                       return_value=target_commit),
+            mock.patch.object(self.manager, "_pending_install_transaction",
+                              return_value=transaction) as read,
+        ):
+            self.manager._schedule_server_restart(
+                job_id=job_id, target_commit=target_commit
+            )
+        owner.assert_called_once_with(job_id, target_commit)
+        read.assert_called_once_with()
+
+    def test_strict_handoff_never_dispatches_wrong_marker_or_transaction(self) -> None:
+        job_id = "1" * 32
+        target = "2" * 40
+        owner = mock.Mock()
+        self.manager._server_activation_scheduler = owner
+        self.manager._restart_delay_seconds = 1.0
+        self.manager._jobs[job_id] = types.SimpleNamespace(
+            commit=target, state=SelfUpdateJobState.COMPLETED
+        )
+
+        class InlineThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        cases = (
+            ("other-marker", "3" * 40, {
+                "job_id": job_id, "target_commit": target,
+                "rollback_capable": True,
+            }),
+            ("other-job", target, {
+                "job_id": "4" * 32, "target_commit": target,
+                "rollback_capable": True,
+            }),
+            ("other-target", target, {
+                "job_id": job_id, "target_commit": "5" * 40,
+                "rollback_capable": True,
+            }),
+            ("no-rollback", target, {
+                "job_id": job_id, "target_commit": target,
+                "rollback_capable": False,
+            }),
+            ("missing-transaction", target, None),
+        )
+        for name, marker, transaction in cases:
+            with self.subTest(name=name):
+                with (
+                    mock.patch("runner_mcp.self_update.threading.Thread",
+                               side_effect=InlineThread),
+                    mock.patch("runner_mcp.self_update.time.sleep"),
+                    mock.patch("runner_mcp.self_update.restart_marker_commit",
+                               return_value=marker),
+                    mock.patch.object(self.manager, "_pending_install_transaction",
+                                      return_value=transaction),
+                ):
+                    self.manager._schedule_server_restart(
+                        job_id=job_id, target_commit=target
+                    )
+                owner.assert_not_called()
+
+    def test_original_owner_miswired_callback_keeps_a7_recovery(self) -> None:
+        job_id = "1" * 32
+        target = "2" * 40
+        owner = mock.Mock(side_effect=TypeError("synthetic miswired original owner"))
+        self.manager._server_activation_scheduler = owner
+        self.manager._restart_delay_seconds = 1.0
+        self.manager._jobs[job_id] = types.SimpleNamespace(
+            commit=target, state=SelfUpdateJobState.COMPLETED
+        )
+
+        class InlineThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with (
+            mock.patch("runner_mcp.self_update.threading.Thread",
+                       side_effect=InlineThread),
+            mock.patch("runner_mcp.self_update.time.sleep"),
+            mock.patch("runner_mcp.self_update.restart_marker_commit",
+                       return_value=target) as marker,
+            mock.patch.object(self.manager, "_pending_install_transaction",
+                              return_value={
+                                  "job_id": job_id,
+                                  "target_commit": target,
+                                  "rollback_capable": True,
+                              }) as transaction,
+        ):
+            self.manager._schedule_server_restart(
+                job_id=job_id, target_commit=target
+            )
+        owner.assert_called_once_with(job_id, target)
+        marker.assert_called_once_with(self.manager.config_dir, "server")
+        transaction.assert_called_once_with()
+        # Not a real service restart; no installed baseline or original A7
+        # transaction is cleared by this source-only callback failure.
+
+    def test_strict_handoff_denies_missing_or_noncompleted_job_before_thread(self) -> None:
+        owner = mock.Mock()
+        self.manager._server_activation_scheduler = owner
+        job_id = "1" * 32
+        target = "2" * 40
+        self.manager._jobs[job_id] = types.SimpleNamespace(
+            commit=target, state=SelfUpdateJobState.FAILED
+        )
+        for kw in (
+            {},
+            {"job_id": "bad", "target_commit": target},
+            {"job_id": job_id, "target_commit": "bad"},
+            {"job_id": job_id, "target_commit": target},
+        ):
+            with self.subTest(kw=kw):
+                with (
+                    mock.patch("runner_mcp.self_update.threading.Thread") as thread,
+                    self.assertRaisesRegex(SelfUpdateError, "activation job"),
+                ):
+                    self.manager._schedule_server_restart(**kw)
+                thread.assert_not_called()
+        owner.assert_not_called()
+
+    def test_strict_handoff_rechecks_job_at_effect_boundary(self) -> None:
+        job_id = "1" * 32
+        target = "2" * 40
+        owner = mock.Mock()
+        self.manager._server_activation_scheduler = owner
+        self.manager._restart_delay_seconds = 1.0
+        job = types.SimpleNamespace(
+            commit=target, state=SelfUpdateJobState.COMPLETED
+        )
+        self.manager._jobs[job_id] = job
+
+        class InlineThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                job.state = SelfUpdateJobState.FAILED
+                self.target()
+
+        with (
+            mock.patch("runner_mcp.self_update.threading.Thread",
+                       side_effect=InlineThread),
+            mock.patch("runner_mcp.self_update.time.sleep"),
+            mock.patch("runner_mcp.self_update.restart_marker_commit",
+                       return_value=target),
+            mock.patch.object(self.manager, "_pending_install_transaction",
+                              return_value={
+                                  "job_id": job_id,
+                                  "target_commit": target,
+                                  "rollback_capable": True,
+                              }),
+        ):
+            self.manager._schedule_server_restart(
+                job_id=job_id, target_commit=target
+            )
+        owner.assert_not_called()
 
     def test_legacy_non_strict_status_behavior_unchanged(self) -> None:
         # Preserve non-production historical constructor behavior only.

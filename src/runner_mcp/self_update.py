@@ -552,11 +552,13 @@ class SelfUpdateManager:
 
     def _write_compatibility_record(self, contract: dict[str, Any]) -> None:
         path = _compatibility_record_path(self.config_dir)
-        if path.exists() and path.is_symlink():
+        if path.is_symlink():
             raise SelfUpdateError("Self-update compatibility record is unsafe")
         temporary = path.with_suffix(".tmp")
+        created_temporary = False
         try:
             with temporary.open("x", encoding="utf-8") as handle:
+                created_temporary = True
                 handle.write(json.dumps(contract, sort_keys=True, separators=(",", ":")))
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -564,10 +566,11 @@ class SelfUpdateManager:
             os.replace(temporary, path)
             os.chmod(path, 0o600)
         except OSError as exc:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if created_temporary:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise SelfUpdateError("Self-update compatibility record could not be persisted") from exc
 
     def _installed_commit(self) -> str | None:
@@ -1121,15 +1124,17 @@ class SelfUpdateManager:
 
     def _record_installed_commit(self, commit: str) -> None:
         path = self._state_path()
-        if path.exists() and path.is_symlink():
+        if path.is_symlink():
             raise SelfUpdateError("Self-update state is unsafe")
         temporary = path.with_suffix(".tmp")
         payload = {
             "commit": commit,
             "installed_at": _iso(_utc_now()),
         }
+        created_temporary = False
         try:
-            with temporary.open("w", encoding="utf-8") as handle:
+            with temporary.open("x", encoding="utf-8") as handle:
+                created_temporary = True
                 handle.write(
                     json.dumps(payload, sort_keys=True, separators=(",", ":"))
                 )
@@ -1144,10 +1149,11 @@ class SelfUpdateManager:
             finally:
                 os.close(directory_fd)
         except OSError as exc:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if created_temporary:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise SelfUpdateError("Self-update state could not be persisted") from exc
 
     def qualify_install_recovery(self, commit: str) -> dict[str, Any]:

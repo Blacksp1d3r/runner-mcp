@@ -134,6 +134,8 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
     """Real source callback compatibility, synthetic readers, zero native I/O."""
 
     def setUp(self) -> None:
+        self.original_uid = 4242  # synthetic, not a real service principal
+        self.original_host = "fixture-owner-host"
         self.job_id = "1" * 32
         self.target = "b" * 40
         self.baseline = "a" * 40
@@ -163,6 +165,8 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
             return result
 
         return OriginalOwnerActivationAdapter(
+            expected_owner_uid=self.original_uid,
+            expected_owner_hostname=self.original_host,
             read_original_pending_transaction=transaction,
             read_original_completed_job=lambda _job_id: dict(self.job),
             read_original_server_marker=lambda: self.marker,
@@ -177,11 +181,11 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
         return (
             mock.patch(
                 "runner_mcp.self_update_activation.os.geteuid",
-                return_value=1001,
+                return_value=self.original_uid,
             ),
             mock.patch(
                 "runner_mcp.self_update_activation.os.uname",
-                return_value=types.SimpleNamespace(nodename="github-runner"),
+                return_value=types.SimpleNamespace(nodename=self.original_host),
             ),
         )
 
@@ -198,14 +202,14 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
         adapter = self.owner()
         with (
             mock.patch(
-                "runner_mcp.self_update_activation.os.geteuid", return_value=1000
+                "runner_mcp.self_update_activation.os.geteuid", return_value=4243
             ),
             self.assertRaises(OriginalOwnerHandoffDenied),
         ):
             adapter()
         with (
             mock.patch(
-                "runner_mcp.self_update_activation.os.geteuid", return_value=1001
+                "runner_mcp.self_update_activation.os.geteuid", return_value=self.original_uid
             ),
             mock.patch(
                 "runner_mcp.self_update_activation.os.uname",
@@ -217,9 +221,35 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
         self.assertEqual(self.read_count, 0)
         self.assertEqual(self.calls, [])
 
+    def test_original_principal_pins_are_explicit_and_fail_closed(self):
+        for uid, host in (
+            (None, self.original_host),
+            (True, self.original_host),
+            (0, self.original_host),
+            (self.original_uid, None),
+            (self.original_uid, ""),
+            (self.original_uid, "bad hostname"),
+            (self.original_uid, "bad.example"),
+        ):
+            with self.subTest(uid=uid, host=host):
+                with self.assertRaises(OriginalOwnerHandoffDenied):
+                    OriginalOwnerActivationAdapter(
+                        expected_owner_uid=uid,
+                        expected_owner_hostname=host,
+                        read_original_pending_transaction=lambda: None,
+                        read_original_completed_job=lambda _id: None,
+                        read_original_server_marker=lambda: None,
+                        revalidate_original_effect_epoch=lambda *_a: True,
+                        submit_original_durable_four_role_handoff=lambda *_a: None,
+                    )
+        self.assertEqual(self.read_count, 0)
+        self.assertEqual(self.calls, [])
+
     def test_invalid_five_port_constructor_denies(self):
         with self.assertRaises(OriginalOwnerHandoffDenied):
             OriginalOwnerActivationAdapter(
+                expected_owner_uid=self.original_uid,
+                expected_owner_hostname=self.original_host,
                 read_original_pending_transaction=lambda: None,
                 read_original_completed_job=lambda _id: None,
                 read_original_server_marker=lambda: None,

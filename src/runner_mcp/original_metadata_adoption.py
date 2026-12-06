@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from typing import Any, Protocol
 _COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _JOB = re.compile(r"[0-9a-f]{32}\Z")
+_HOST = re.compile(r"[a-z0-9][a-z0-9-]{0,62}\Z")
 _MAX_PREIMAGE = 64 * 1024
 _STATE = "self-update-state.json"
 _COMPAT = "self-update-compatibility.json"
@@ -43,6 +45,7 @@ class MetadataAdoptionLease:
     prior_compatibility_sha256: str
     next_compatibility_sha256: str
     uid: int
+    owner_hostname: str
 
 
 class ExistingA7Owner(Protocol):
@@ -171,6 +174,9 @@ def recover_interrupted_original_metadata_pair(
         type(lease) is not MetadataAdoptionLease
         or type(lease.uid) is not int
         or lease.uid != os.geteuid()
+        or type(lease.owner_hostname) is not str
+        or _HOST.fullmatch(lease.owner_hostname) is None
+        or socket.gethostname().split('.', 1)[0] != lease.owner_hostname
         or type(lease.job_id) is not str
         or _JOB.fullmatch(lease.job_id) is None
         or type(lease.target_commit) is not str
@@ -274,6 +280,9 @@ def adopt_original_metadata_pair(
         type(lease) is not MetadataAdoptionLease
         or type(lease.uid) is not int
         or lease.uid != os.geteuid()
+        or type(lease.owner_hostname) is not str
+        or _HOST.fullmatch(lease.owner_hostname) is None
+        or socket.gethostname().split('.', 1)[0] != lease.owner_hostname
         or type(lease.job_id) is not str
         or _JOB.fullmatch(lease.job_id) is None
         or type(lease.target_commit) is not str

@@ -3,6 +3,7 @@
 These are isolated local tmp_path tests. No owner credential, service manager,
 current runtime or production metadata participates.
 """
+
 from __future__ import annotations
 
 import json

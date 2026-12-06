@@ -489,6 +489,7 @@ def build_mcp(
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
+    self_update_owner_finalization_registrar: Callable[[Callable[[], dict[str, str]]], object] | None = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
@@ -670,6 +671,21 @@ def build_mcp(
         original_target_approval_reader=self_update_target_owner_reader,
         original_a7_committed_reader=self_update_committed_owner_reader,
     )
+    # Owner-owned, private A7 callback. Merely registering the hook is not
+    # COMMITTED evidence; the independent owner must invoke it only after
+    # authentication of the same campaign's SQL/A6/A7/ACK and serving build.
+    # This never adds a public MCP tool, route, new supervisor or updater.
+    if self_update_owner_finalization_registrar is not None:
+        if (
+            not self_update_retain_activation_baseline
+            or self_update_server_activation_scheduler is None
+            or self_update_target_owner_reader is None
+            or self_update_committed_owner_reader is None
+        ):
+            raise ValueError("Original owner finalization registration incomplete")
+        self_update_owner_finalization_registrar(
+            self_update_manager.finalize_original_committed_activation
+        )
     fabric_bootstrap_manager = FabricBootstrapManager(
         config_dir=settings.projects_config.parent,
         safety=safety,
@@ -4301,6 +4317,7 @@ def create_app(
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
+    self_update_owner_finalization_registrar: Callable[[Callable[[], dict[str, str]]], object] | None = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     tunnel_expected: bool = False,
@@ -4385,6 +4402,9 @@ def create_app(
         self_update_server_activation_scheduler=self_update_server_activation_scheduler,
         self_update_target_owner_reader=self_update_target_owner_reader,
         self_update_committed_owner_reader=self_update_committed_owner_reader,
+        self_update_owner_finalization_registrar=(
+            self_update_owner_finalization_registrar
+        ),
         server_bind_host=server_bind_host,
         server_bind_port=server_bind_port,
         build_identity_provider=current_build_identity,

@@ -5,11 +5,11 @@ authenticated original machine manager, systemd restart, pip or F35 effect.
 """
 from __future__ import annotations
 
+import pathlib
 import threading
+import types
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
+from unittest import mock
 
 from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
 
@@ -23,7 +23,7 @@ class StrictOwnerReadinessTest(unittest.TestCase):
         # Pure status fixture with every unrelated precondition favorable.
         # Neither SelfUpdateManager.__init__ nor any host/source is touched.
         manager = object.__new__(SelfUpdateManager)
-        manager.config_dir = Path("/unused")
+        manager.config_dir = pathlib.Path("/unused")
         manager._lock = threading.RLock()
         manager._jobs = {}
         manager._retain_activation_baseline = True
@@ -31,7 +31,7 @@ class StrictOwnerReadinessTest(unittest.TestCase):
         manager._server_activation_scheduler = lambda: None
         manager._original_target_approval_reader = lambda: None
         manager._original_a7_committed_reader = lambda: None
-        manager._package_installer = SimpleNamespace(
+        manager._package_installer = types.SimpleNamespace(
             commit_finalization_pending=lambda: False,
         )
         self.manager = manager
@@ -51,8 +51,8 @@ class StrictOwnerReadinessTest(unittest.TestCase):
             (lambda: active_revision) if provider_present else None
         )
         with (
-            patch("runner_mcp.self_update.version", return_value="0.1.241"),
-            patch("runner_mcp.self_update.restart_pending_count", return_value=0),
+            mock.patch("runner_mcp.self_update.version", return_value="0.1.241"),
+            mock.patch("runner_mcp.self_update.restart_pending_count", return_value=0),
             patch.object(SelfUpdateManager, "_installed_commit", return_value=installed_commit),
             patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
             patch.object(SelfUpdateManager, "_source_baseline_status", return_value=(
@@ -102,12 +102,12 @@ class StrictOwnerReadinessTest(unittest.TestCase):
         # All unrelated local checks are patched; no process or job is created.
         manager = self.manager
         manager._active_revision_provider = None
-        manager.safety = SimpleNamespace(
+        manager.safety = types.SimpleNamespace(
             assert_project_action_allowed=lambda *_args, **_kw: None
         )
         with (
             patch.object(SelfUpdateManager, "_project_config", return_value=(
-                SimpleNamespace(environment="test")
+                types.SimpleNamespace(environment="test")
             )),
             patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
             patch.object(SelfUpdateManager, "_restart_ready", return_value=True),

@@ -478,6 +478,35 @@ def harden_mcp_argument_validation() -> None:
     )
 
 
+def _register_original_owner_finalizer(
+    *,
+    registrar: Callable[[Callable[[], dict[str, str]]], object] | None,
+    manager: SelfUpdateManager,
+    retain_activation_baseline: bool,
+    activation_scheduler: Callable[[], object] | None,
+    target_reader: Callable[[], OriginalTargetApproval] | None,
+    committed_reader: Callable[[], OriginalCommittedActivation] | None,
+) -> None:
+    """Register existing owner-only completion path, never a public acceptance.
+
+    The original independent owner supplies the registrar and later decides
+    whether A7, SQL, off-host journal, serving generation and requester ACK
+    genuinely authorize calling the manager's existing finalization method.
+    A registered callback is NOT a machine authentication proof.
+    """
+    if registrar is None:
+        return
+    if not (
+        callable(registrar)
+        and retain_activation_baseline
+        and callable(activation_scheduler)
+        and callable(target_reader)
+        and callable(committed_reader)
+    ):
+        raise ValueError("Original owner finalization registration incomplete")
+    registrar(manager.finalize_original_committed_activation)
+
+
 def build_mcp(
     settings: Settings,
     registry: ProjectRegistry,
@@ -673,21 +702,14 @@ def build_mcp(
         original_target_approval_reader=self_update_target_owner_reader,
         original_a7_committed_reader=self_update_committed_owner_reader,
     )
-    # Owner-owned, private A7 callback. Merely registering the hook is not
-    # COMMITTED evidence; the independent owner must invoke it only after
-    # authentication of the same campaign's SQL/A6/A7/ACK and serving build.
-    # This never adds a public MCP tool, route, new supervisor or updater.
-    if self_update_owner_finalization_registrar is not None:
-        if (
-            not self_update_retain_activation_baseline
-            or self_update_server_activation_scheduler is None
-            or self_update_target_owner_reader is None
-            or self_update_committed_owner_reader is None
-        ):
-            raise ValueError("Original owner finalization registration incomplete")
-        self_update_owner_finalization_registrar(
-            self_update_manager.finalize_original_committed_activation
-        )
+    _register_original_owner_finalizer(
+        registrar=self_update_owner_finalization_registrar,
+        manager=self_update_manager,
+        retain_activation_baseline=self_update_retain_activation_baseline,
+        activation_scheduler=self_update_server_activation_scheduler,
+        target_reader=self_update_target_owner_reader,
+        committed_reader=self_update_committed_owner_reader,
+    )
     fabric_bootstrap_manager = FabricBootstrapManager(
         config_dir=settings.projects_config.parent,
         safety=safety,

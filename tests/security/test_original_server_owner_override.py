@@ -6,7 +6,6 @@ This planner never grants the release authority or A7 transaction close.
 from __future__ import annotations
 
 import hashlib
-import subprocess
 
 import pytest
 

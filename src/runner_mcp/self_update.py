@@ -919,7 +919,14 @@ class SelfUpdateManager:
                 and (
                     not self._require_authenticated_candidate_admission
                     or (
-                        self._retain_activation_baseline
+                        # A set of callable owner ports is NOT a qualified
+                        # installed/serving generation. start() rejects a
+                        # missing baseline or unverified active revision;
+                        # advertised readiness must fail closed as well.
+                        last_commit is not None
+                        and self._active_revision_provider is not None
+                        and runtime_activation_aligned is True
+                        and self._retain_activation_baseline
                         and self._server_activation_scheduler is not None
                         and self._original_target_approval_reader is not None
                         and self._original_a7_committed_reader is not None

@@ -13,8 +13,8 @@ import pytest
 from runner_mcp import autostart as autostart_module
 from runner_mcp.autostart import (
     AutostartError,
-    plan_original_server_override_swap,
     original_server_recovery_preimage,
+    plan_original_server_override_swap,
 )
 
 OLD = "/home/fixture/.local/share/runner-mcp-releases/0.1.232/bin/runner-mcp"

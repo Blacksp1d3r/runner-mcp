@@ -489,7 +489,9 @@ def build_mcp(
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
-    self_update_owner_finalization_registrar: Callable[[Callable[[], dict[str, str]]], object] | None = None,
+    self_update_owner_finalization_registrar: (
+        Callable[[Callable[[], dict[str, str]]], object] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
@@ -4317,7 +4319,9 @@ def create_app(
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
-    self_update_owner_finalization_registrar: Callable[[Callable[[], dict[str, str]]], object] | None = None,
+    self_update_owner_finalization_registrar: (
+        Callable[[Callable[[], dict[str, str]]], object] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     tunnel_expected: bool = False,

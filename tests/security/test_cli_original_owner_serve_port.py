@@ -58,6 +58,7 @@ class OriginalOwnerServePortTest(unittest.TestCase):
             target_approval_reader=lambda: None,
             committed_activation_reader=lambda: None,
             activation_scheduler=lambda: None,
+            finalization_registrar=lambda _finalize: None,
             active_build_owner=ActiveBuildOwnerInputs(
                 receipt=Path("/unused/receipt"),
                 wheel=Path("/unused/wheel"),
@@ -72,6 +73,7 @@ class OriginalOwnerServePortTest(unittest.TestCase):
         self.assertIsNone(supplied["self_update_target_owner_reader"])
         self.assertIsNone(supplied["self_update_committed_owner_reader"])
         self.assertIsNone(supplied["self_update_server_activation_scheduler"])
+        self.assertIsNone(supplied["self_update_owner_finalization_registrar"])
         self.assertIsNone(supplied["active_build_owner"])
         self.assertFalse(supplied["self_update_retain_activation_baseline"])
 
@@ -88,6 +90,10 @@ class OriginalOwnerServePortTest(unittest.TestCase):
             supplied["self_update_server_activation_scheduler"],
             port.activation_scheduler,
         )
+        self.assertIs(
+            supplied["self_update_owner_finalization_registrar"],
+            port.finalization_registrar,
+        )
         self.assertIs(supplied["active_build_owner"], port.active_build_owner)
         self.assertTrue(supplied["self_update_retain_activation_baseline"])
         # These synthetic callbacks were passed by identity, not ever invoked.
@@ -98,6 +104,7 @@ class OriginalOwnerServePortTest(unittest.TestCase):
             target_approval_reader=port.target_approval_reader,
             committed_activation_reader=port.committed_activation_reader,
             activation_scheduler=None,  # type: ignore[arg-type]
+            finalization_registrar=port.finalization_registrar,
             active_build_owner=port.active_build_owner,
         )
         with patch("runner_mcp.cli.read_private_runtime") as read:

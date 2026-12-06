@@ -6,13 +6,15 @@ import os
 import secrets
 import socket
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
 
+from .active_build_provenance import ActiveBuildOwnerInputs
 from .agent_bus_worker import (
     agent_bus_convergence_status,
     agent_bus_worker_preflight,
@@ -138,7 +140,8 @@ from .retention_preview import RetentionPreviewPlanner
 from .retention_pruning import RetentionPruner
 from .runtime_smoke import run_autostart_runtime_smoke
 from .self_update import SelfUpdateManager, restart_pending_count
-from .self_update_install import install_recovery_state
+from .self_update_candidate_admission import OriginalTargetApproval
+from .self_update_install import OriginalCommittedActivation, install_recovery_state
 from .server import create_app
 from .service_journal import ServiceJournalReader
 from .source_control import SourceSynchronizer
@@ -155,6 +158,44 @@ from .tunnel_topology_heartbeat import (
     run_topology_heartbeat_forever,
     run_topology_heartbeat_once,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalOwnerServePort:
+    """Trusted in-process seam for the ORIGINAL, independently approved owner.
+
+    Only the original UID/service-manager-owned bootstrap launcher may create
+    and supply this object to cmd_serve. Its Python type is NOT authentication:
+    the owner's implementation must independently verify its machine principal,
+    exact job/target/wheel/RECORD, serving generation, rollback path, SQL/A6/A7
+    and durable requester ACK. Never derive it from CLI arguments, env, JSON,
+    an MCP request, historical markers or a synthetic test receipt.
+    """
+
+    target_approval_reader: Callable[[], OriginalTargetApproval]
+    committed_activation_reader: Callable[[], OriginalCommittedActivation]
+    activation_scheduler: Callable[[], object]
+    finalization_registrar: Callable[[Callable[[], dict[str, str]]], bool]
+    active_build_owner: ActiveBuildOwnerInputs
+
+
+def _qualified_owner_serve_port(
+    owner_port: OriginalOwnerServePort | None,
+) -> OriginalOwnerServePort | None:
+    """Reject incomplete source wiring; actual authority remains owner-owned."""
+    if owner_port is None:
+        return None
+    if (
+        type(owner_port) is not OriginalOwnerServePort
+        or not callable(owner_port.target_approval_reader)
+        or not callable(owner_port.committed_activation_reader)
+        or not callable(owner_port.activation_scheduler)
+        or not callable(owner_port.finalization_registrar)
+        or type(owner_port.active_build_owner) is not ActiveBuildOwnerInputs
+        or not callable(owner_port.active_build_owner.independent_owner_verifier)
+    ):
+        raise OnboardingError("Original authenticated self-update owner port unavailable")
+    return owner_port
 
 
 def package_version() -> str:
@@ -2078,7 +2119,20 @@ def _self_update_restart_components(config_dir: Path) -> frozenset[str]:
 
     return frozenset(components)
 
-def cmd_serve(args: argparse.Namespace) -> int:
+def cmd_serve(
+    args: argparse.Namespace,
+    *,
+    original_owner_port: OriginalOwnerServePort | None = None,
+) -> int:
+    """Normal CLI stays update-denied unless the original manager injects its port.
+
+    The currently deployed systemd ExecStart invokes plain 'runner-mcp serve':
+    it cannot provide this in-process owner port. Its absence is deliberately
+    NOT interpreted as an authenticated installer, A7 COMMITTED or rollback.
+    The original authorised release manager must own the future private
+    owner-bound launcher; this method never selects a manager from environment.
+    """
+    owner_port = _qualified_owner_serve_port(original_owner_port)
     config_dir = _config_dir(args.config_dir)
     paths, settings, registry = read_private_runtime(config_dir)
     secret_values = load_env_file(paths.env_file)
@@ -2094,6 +2148,22 @@ def cmd_serve(args: argparse.Namespace) -> int:
         registry=registry,
         secret_values=secret_values,
         self_update_restart_components=_self_update_restart_components(config_dir),
+        self_update_retain_activation_baseline=(owner_port is not None),
+        self_update_server_activation_scheduler=(
+            owner_port.activation_scheduler if owner_port is not None else None
+        ),
+        self_update_target_owner_reader=(
+            owner_port.target_approval_reader if owner_port is not None else None
+        ),
+        self_update_committed_owner_reader=(
+            owner_port.committed_activation_reader if owner_port is not None else None
+        ),
+        self_update_owner_finalization_registrar=(
+            owner_port.finalization_registrar if owner_port is not None else None
+        ),
+        active_build_owner=(
+            owner_port.active_build_owner if owner_port is not None else None
+        ),
         server_bind_host=bind_host,
         server_bind_port=args.port,
     )
@@ -3045,6 +3115,34 @@ def build_parser() -> argparse.ArgumentParser:
     serve.set_defaults(func=cmd_serve)
 
     return parser
+
+
+
+def main_from_original_owner(
+    argv: Sequence[str],
+    *,
+    original_owner_port: OriginalOwnerServePort,
+) -> int:
+    """Private, in-process serve entry for the authenticated original owner.
+
+    The owner itself must independently construct and authenticate all five
+    existing callbacks, original same-unit .232 restoration and exact
+    serving-generation evidence. This entry does not discover an owner via
+    environment/CLI/files, create a principal, grant installer authority or
+    make a new service. The ordinary published console entrypoint remains
+    main and must never call this function without a trusted owner.
+
+    Preserve the original service's fixed argv while allowing the original
+    manager to pass its already-authenticated owner object directly. Never
+    allow that object to be carried into another CLI command.
+    """
+    port = _qualified_owner_serve_port(original_owner_port)
+    if port is None:
+        raise OnboardingError("Original authenticated self-update owner port unavailable")
+    args = build_parser().parse_args(argv)
+    if args.func is not cmd_serve:
+        raise OnboardingError("Original owner launcher is restricted to serve")
+    return cmd_serve(args, original_owner_port=port)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

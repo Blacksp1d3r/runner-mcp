@@ -154,6 +154,151 @@ def plan_qualification_override_swap(
     )
 
 
+def plan_original_server_override_swap(
+    *,
+    original_override: bytes,
+    expected_original_sha256: str,
+    original_launcher: str,
+    candidate_launcher: str,
+    expected_config_dir: str,
+    expected_port: int,
+) -> QualificationOverrideSwapPlan:
+    """Prepare a byte-reversible swap of the EXISTING original server ExecStart.
+
+    This is deliberately an in-memory plan, not an installer, service manager,
+    rollback actuator or owner credential. The original owner must independently
+    qualify the protected unit/drop-in bytes, release slots, systemd user
+    manager, retained baseline, A7 and original-client ACK. No filesystem,
+    environment, process, network or systemctl operation occurs here.
+
+    Only four fixed original runner-mcp server ExecStart quoting combinations
+    are accepted. Unknown overrides and unexpected directives fail closed.
+    """
+    invalid = "original server override plan is unqualified"
+    if (
+        type(original_override) is not bytes
+        or not 0 < len(original_override) <= 8192
+        or type(expected_original_sha256) is not str
+        or re.fullmatch(r"[0-9a-f]{64}", expected_original_sha256) is None
+        or not _fixed_runner_mcp_launcher(original_launcher)
+        or not _fixed_runner_mcp_launcher(candidate_launcher)
+        or original_launcher == candidate_launcher
+        or type(expected_config_dir) is not str
+        or re.fullmatch(
+            r"/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*",
+            expected_config_dir,
+        ) is None
+        or any(part in (".", "..") for part in expected_config_dir.split("/"))
+        or type(expected_port) is not int
+        or not 1 <= expected_port <= 65535
+    ):
+        raise AutostartError(invalid)
+    original_digest = hashlib.sha256(original_override).hexdigest()
+    if not hmac.compare_digest(original_digest, expected_original_sha256):
+        raise AutostartError(invalid)
+    try:
+        data = original_override.decode("utf-8", "strict")
+    except UnicodeError as exc:
+        raise AutostartError(invalid) from exc
+    if not data.endswith("\n") or "\r" in data or "\x00" in data:
+        raise AutostartError(invalid)
+    lines = data.splitlines(keepends=True)
+    effective = [
+        (i, line[:-1])
+        for i, line in enumerate(lines)
+        if line.strip() and not line.lstrip().startswith(("#", ";"))
+    ]
+    if (
+        len(effective) != 3
+        or effective[0][1] != "[Service]"
+        or effective[1][1] != "ExecStart="
+    ):
+        raise AutostartError(invalid)
+    line_index, command = effective[2]
+    suffixes = (
+        f" --config-dir {expected_config_dir} serve "
+        + f"--host 127.0.0.1 --port {expected_port}",
+        f' --config-dir "{expected_config_dir}" "serve" '
+        + f'"--host" "127.0.0.1" "--port" "{expected_port}"',
+    )
+    # Existing owner-managed systemd fragments may quote the executable
+    # independently of the arguments. These are four exact known-safe forms.
+    accepted_commands = {
+        f"ExecStart={executable}{suffix}"
+        for executable in (original_launcher, f'"{original_launcher}"')
+        for suffix in suffixes
+    }
+    if command not in accepted_commands:
+        raise AutostartError(invalid)
+
+    # Replace ONLY the already-approved executable. Leave every other byte,
+    # including the protected argument list and original comments, untouched.
+    original_prefix = "ExecStart="
+    command_tail = command[len(original_prefix):]
+    if command_tail.startswith('"'):
+        executable_prefix = f'"{original_launcher}"'
+        replacement = f'"{candidate_launcher}"'
+    else:
+        executable_prefix = original_launcher
+        replacement = candidate_launcher
+    if not command_tail.startswith(executable_prefix):
+        raise AutostartError(invalid)
+    candidate_command = (
+        original_prefix + replacement + command_tail[len(executable_prefix):]
+    )
+    lines[line_index] = candidate_command + "\n"
+    candidate_override = "".join(lines).encode("utf-8")
+    if candidate_override == original_override:
+        raise AutostartError(invalid)
+    lines[line_index] = command + "\n"
+    if "".join(lines).encode("utf-8") != original_override:
+        raise AutostartError(invalid)
+    return QualificationOverrideSwapPlan(
+        original_sha256=original_digest,
+        candidate_sha256=hashlib.sha256(candidate_override).hexdigest(),
+        candidate_override=candidate_override,
+        original_override=original_override,
+        change_scope="one_original_server_execstart_executable",
+        activation_authorized=False,
+        rollback_verified=False,
+    )
+
+
+def original_server_recovery_preimage(
+    *,
+    plan: QualificationOverrideSwapPlan,
+    observed_override: bytes,
+) -> bytes:
+    """Supply the exact original preimage ONLY from the qualified candidate.
+
+    The approved original owner must independently ensure the A7 rollback
+    actor is entitled to restore this preimage and that the serving process
+    has returned to the original generation. This does not write unit files,
+    call systemd or mark any transaction committed or recovered.
+    """
+    invalid = "original server recovery preimage is unqualified"
+    if (
+        type(plan) is not QualificationOverrideSwapPlan
+        or plan.change_scope != "one_original_server_execstart_executable"
+        or plan.activation_authorized is not False
+        or plan.rollback_verified is not False
+        or type(plan.original_override) is not bytes
+        or type(plan.candidate_override) is not bytes
+        or type(observed_override) is not bytes
+        or type(plan.original_sha256) is not str
+        or type(plan.candidate_sha256) is not str
+        or hmac.compare_digest(plan.original_override, plan.candidate_override)
+        or not 0 < len(observed_override) <= 8192
+        or hashlib.sha256(plan.original_override).hexdigest()
+        != plan.original_sha256
+        or hashlib.sha256(plan.candidate_override).hexdigest()
+        != plan.candidate_sha256
+        or not hmac.compare_digest(observed_override, plan.candidate_override)
+    ):
+        raise AutostartError(invalid)
+    return plan.original_override
+
+
 @dataclass(frozen=True, slots=True)
 class AutostartStatus:
     component: str

@@ -202,6 +202,8 @@ from .operational_safety import (
 )
 from .operational_snapshot import bounded_operational_snapshot
 from .self_update import SelfUpdateError, SelfUpdateManager
+from .self_update_candidate_admission import OriginalTargetApproval
+from .self_update_install import OriginalCommittedActivation
 from .service_manager import ServiceManager, ServiceManagerError
 from .serving_instance_epoch import ServingInstanceEpoch
 from .serving_process_readonly import observe_current_process_modules
@@ -476,6 +478,37 @@ def harden_mcp_argument_validation() -> None:
     )
 
 
+def _register_original_owner_finalizer(
+    *,
+    registrar: Callable[[Callable[[], dict[str, str]]], bool] | None,
+    manager: SelfUpdateManager,
+    retain_activation_baseline: bool,
+    activation_scheduler: Callable[[], object] | None,
+    target_reader: Callable[[], OriginalTargetApproval] | None,
+    committed_reader: Callable[[], OriginalCommittedActivation] | None,
+) -> None:
+    """Register existing owner-only completion path, never a public acceptance.
+
+    The original independent owner supplies the registrar and later decides
+    whether A7, SQL, off-host journal, serving generation and requester ACK
+    genuinely authorize calling the manager's existing finalization method.
+    A registered callback is NOT a machine authentication proof.
+    """
+    if registrar is None:
+        return
+    if not (
+        callable(registrar)
+        and retain_activation_baseline
+        and callable(activation_scheduler)
+        and callable(target_reader)
+        and callable(committed_reader)
+    ):
+        raise ValueError("Original owner finalization registration incomplete")
+    acknowledged = registrar(manager.finalize_original_committed_activation)
+    if acknowledged is not True:
+        raise ValueError("Original owner finalization registration unconfirmed")
+
+
 def build_mcp(
     settings: Settings,
     registry: ProjectRegistry,
@@ -485,6 +518,11 @@ def build_mcp(
     self_update_restart_components: frozenset[str] | None = None,
     self_update_retain_activation_baseline: bool = False,
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
+    self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
+    self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
+    self_update_owner_finalization_registrar: (
+        Callable[[Callable[[], dict[str, str]]], bool] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
@@ -662,6 +700,17 @@ def build_mcp(
         ),
         retain_activation_baseline=self_update_retain_activation_baseline,
         retain_installed_provenance=self_update_retain_installed_provenance,
+        require_authenticated_candidate_admission=True,
+        original_target_approval_reader=self_update_target_owner_reader,
+        original_a7_committed_reader=self_update_committed_owner_reader,
+    )
+    _register_original_owner_finalizer(
+        registrar=self_update_owner_finalization_registrar,
+        manager=self_update_manager,
+        retain_activation_baseline=self_update_retain_activation_baseline,
+        activation_scheduler=self_update_server_activation_scheduler,
+        target_reader=self_update_target_owner_reader,
+        committed_reader=self_update_committed_owner_reader,
     )
     fabric_bootstrap_manager = FabricBootstrapManager(
         config_dir=settings.projects_config.parent,
@@ -4292,6 +4341,11 @@ def create_app(
     self_update_restart_components: frozenset[str] | None = None,
     self_update_retain_activation_baseline: bool = False,
     self_update_server_activation_scheduler: Callable[[], object] | None = None,
+    self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
+    self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
+    self_update_owner_finalization_registrar: (
+        Callable[[Callable[[], dict[str, str]]], bool] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     tunnel_expected: bool = False,
@@ -4374,6 +4428,11 @@ def create_app(
         self_update_restart_components=self_update_restart_components,
         self_update_retain_activation_baseline=self_update_retain_activation_baseline,
         self_update_server_activation_scheduler=self_update_server_activation_scheduler,
+        self_update_target_owner_reader=self_update_target_owner_reader,
+        self_update_committed_owner_reader=self_update_committed_owner_reader,
+        self_update_owner_finalization_registrar=(
+            self_update_owner_finalization_registrar
+        ),
         server_bind_host=server_bind_host,
         server_bind_port=server_bind_port,
         build_identity_provider=current_build_identity,

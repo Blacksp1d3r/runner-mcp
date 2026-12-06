@@ -1,3 +1,19 @@
+## 0.1.241 — #341 owner-sealed first bootstrap candidate (SOURCE ONLY; DRAFT)
+
+- Require a fixed original installer owner admission before any normal serving
+  self-update: independently pin exact TARGET wheel SHA256 + RECORD + campaign,
+  preserve the original inode identity and install only through a Linux
+  kernel-sealed FD. No public receipt injection, new updater or source hotpatch.
+- Add an owner-only after-A7-COMMITTED same-job original transaction-clear
+  function, durable intent and final receipt in existing self-update custody,
+  with fail-closed idempotent crash recovery and original SQL/ACK/A6 gates.
+- Version number is a DRAFT *assisted-bootstrap candidate*, not a released
+  automatic update nor an authorization to replace active 0.1.232. F30 must
+  qualify the exact artifact, original owner ports, latest main-writer
+  exclusion, C0/C1/C2 old-releases restore and full F35/A6/A7 rollback.
+- Do not use 0.1.241 as the planned **second** tiny automatic test. That
+  separate next-version decision follows proven first activation only.
+
 ## 0.1.240 — #341 exact main-tip release admission at transaction boundary (SOURCE ONLY)
 
 - Reuse the existing `sync_project_main_tip` exact-full-SHA remote main guard a second time after lint, unit tests and wheel staging, immediately before the existing install transaction. A moving or unavailable main ref refuses installation, retains the old installed wheel, and restores the original baseline source; never choose the older archived wheel by code equivalence.

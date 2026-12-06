@@ -26,6 +26,16 @@
 - Een offline-herstelwatchdogtimer is niet hetzelfde als een periodieke software-updater. Geen nieuwe scheduler maken.
 - Bij softwareovergang ook de oude self-updatebronregistratie als historisch behandelen: een oud commitlabel en een oudere broncheckout mogen niet als huidige versie- of herstelautoriteit worden gebruikt.
 
+
+## Aanvullende faalmodus — één historische drop-in verward met twee actuele lagen
+
+- De werkelijk uitgevoerde vierrollenreleasewissel uit november (#669) was **specifiek voor de toenmalige preimage**: vier originele servicefragmenten, geen bestaande drop-in-mappen vóór de wissel, één door die procedure gegenereerde `.conf` per rol tijdens de wissel en uitsluitend die eigen bestanden verwijderen bij rollback.
+- Op 6 december heeft de oorspronkelijke beheerder een **nieuwe, afzonderlijke vierrollen-readback** uitgevoerd: oorspronkelijke fragment-SHA256 4/4 exact gelijk aan de historische bron, huidige effectieve releaseslot voor 4/4 gelijk, maar nu **twee reeds bestaande drop-inbestanden per rol**. De inspectie is vóór/na stabiel en alleen-lezen. Daarom zou hergebruik van de **letterlijke historische** apply/rollback-opdracht fail-closed stoppen; blind verruimen van de historische directory-opschoning zou gevaarlijk zijn omdat het niet-eigen configuratielagen zou verwijderen.
+- **Veilige oplossingsrichting:** hergebruik precies dezelfde originele vierrollen-user-systemd-actuator, geserialiseerde serviceacties en begrensde PID-/readiness-verificatie. Kwalificeer op de oorspronkelijke owner onder dezelfde actuele epoch de **acht huidige drop-inpreimages** met hash/UID/nlink/no-follow, hun rangorde, het actuele effectieve ExecStart, de alleen later te creëren unieke hoger-prioritaire kandidaatselector en de exacte omkeerbare verwijdering van uitsluitend deze kandidaat. De acht bestaande bestanden blijven byte-exact aanwezig; twee andere Fabric-rollen worden niet gewijzigd. Geen algemene herinstaller, updater, timer of servicearchitectuur.
+- **Controle:** originele readback `EXACT_FOUR_ROLE_PREIMAGES=PASS_STABLE`; alleen-lezen private laaginspectievoorbereiding met vijf synthetische parsergevallen PASS en fout-UID-weigering PASS. Een echte toekomstige private launcher met vijf geauthenticeerde #341-ownercallbacks, F35 native JIT-writerfence, A6 Black en A7 offline rollback/`COMMITTED` moet afzonderlijk zijn bewezen. **Geen productie-update uitgevoerd.**
+- **Bron:** [oorspronkelijke owner-readback en bestaande actuatorgrens](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7459552551).
+
+
 ## Acceptatiebewijs en resterende grens
 
 - **PASS:** zes originele systemd-rollen geladen/actief/enabled, crontab stabiel vóór/na, exacte scheiding van zes geplande opdrachten, 15/15 parserfixtures, geen wijziging in proces-, cron-, SQL- of updatebeveiliging.

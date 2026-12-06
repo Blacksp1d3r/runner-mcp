@@ -231,9 +231,11 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
             (self.original_uid, "bad hostname"),
             (self.original_uid, "bad.example"),
         ):
-            with self.subTest(uid=uid, host=host):
-                with self.assertRaises(OriginalOwnerHandoffDenied):
-                    OriginalOwnerActivationAdapter(
+            with (
+                self.subTest(uid=uid, host=host),
+                self.assertRaises(OriginalOwnerHandoffDenied),
+            ):
+                OriginalOwnerActivationAdapter(
                         expected_owner_uid=uid,
                         expected_owner_hostname=host,
                         read_original_pending_transaction=lambda: None,
@@ -241,7 +243,7 @@ class OriginalOwnerActivationAdapterTest(unittest.TestCase):
                         read_original_server_marker=lambda: None,
                         revalidate_original_effect_epoch=lambda *_a: True,
                         submit_original_durable_four_role_handoff=lambda *_a: None,
-                    )
+                )
         self.assertEqual(self.read_count, 0)
         self.assertEqual(self.calls, [])
 

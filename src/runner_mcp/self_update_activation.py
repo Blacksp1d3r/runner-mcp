@@ -144,8 +144,8 @@ class OriginalOwnerHandoffDenied(RuntimeError):
 class OriginalOwnerActivationAdapter:
     """Connect EXISTING private owner callbacks to the A/B serve port.
 
-    This is NOT a source of authority. Only the original UID1001 launcher
-    creates this object with independently verified owner-private readers.
+    This is NOT a source of authority. Only the original authenticated
+    owner-private launcher provides the fixed principal and trusted readers.
     It calls the original separate four-role/Agent Bus owner handoff, never
     restarts the serving MCP process synchronously. No new service, timer,
     credential, checkpoint, updater, or public entry point is created.
@@ -162,6 +162,8 @@ class OriginalOwnerActivationAdapter:
     def __init__(
         self,
         *,
+        expected_owner_uid: int,
+        expected_owner_hostname: str,
         read_original_pending_transaction: Callable[[], dict[str, Any] | None],
         read_original_completed_job: Callable[[str], dict[str, Any] | None],
         read_original_server_marker: Callable[[], str | None],
@@ -177,6 +179,17 @@ class OriginalOwnerActivationAdapter:
         )
         if any(not callable(port) for port in ports):
             raise OriginalOwnerHandoffDenied("Original private owner callbacks unavailable")
+        # These pins originate ONLY in the independently authenticated private
+        # launcher, never public source constants, CLI, env or caller metadata.
+        if (
+            type(expected_owner_uid) is not int
+            or expected_owner_uid < 1
+            or type(expected_owner_hostname) is not str
+            or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", expected_owner_hostname) is None
+        ):
+            raise OriginalOwnerHandoffDenied("Original owner principal pins invalid")
+        self._expected_uid = expected_owner_uid
+        self._expected_hostname = expected_owner_hostname
         self._transaction = read_original_pending_transaction
         self._job = read_original_completed_job
         self._marker = read_original_server_marker
@@ -222,8 +235,8 @@ class OriginalOwnerActivationAdapter:
     def __call__(self, *args: object) -> object:
         # Even a correct Python type/fixture is NOT proof of owner identity.
         if (
-            os.geteuid() != 1001
-            or os.uname().nodename.split(".", 1)[0] != "github-runner"
+            os.geteuid() != self._expected_uid
+            or os.uname().nodename.split(".", 1)[0] != self._expected_hostname
         ):
             raise OriginalOwnerHandoffDenied("Original owner host/UID required")
         if len(args) not in (0, 2):

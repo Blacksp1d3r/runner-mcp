@@ -3117,6 +3117,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+
+def main_from_original_owner(
+    argv: Sequence[str],
+    *,
+    original_owner_port: OriginalOwnerServePort,
+) -> int:
+    """Private, in-process serve entry for the ORIGINAL authorized UID1001 owner.
+
+    The owner itself must independently construct and authenticate all five
+    existing callbacks, original same-unit .232 restoration and exact
+    serving-generation evidence. This entry does not discover an owner via
+    environment/CLI/files, create a principal, grant installer authority or
+    make a new service. The ordinary published console entrypoint remains
+    main and must never call this function without a trusted owner.
+
+    Preserve the original service's fixed argv while allowing the original
+    manager to pass its already-authenticated owner object directly. Never
+    allow that object to be carried into another CLI command.
+    """
+    port = _qualified_owner_serve_port(original_owner_port)
+    if port is None:
+        raise OnboardingError("Original authenticated self-update owner port unavailable")
+    args = build_parser().parse_args(argv)
+    if args.func is not cmd_serve:
+        raise OnboardingError("Original owner launcher is restricted to serve")
+    return cmd_serve(args, original_owner_port=port)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)

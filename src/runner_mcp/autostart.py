@@ -223,9 +223,12 @@ def plan_original_server_override_swap(
         f' --config-dir "{expected_config_dir}" "serve" '
         + f'"--host" "127.0.0.1" "--port" "{expected_port}"',
     )
+    # Existing owner-managed systemd fragments may quote the executable
+    # independently of the arguments. These are four exact known-safe forms.
     accepted_commands = {
-        f"ExecStart={original_launcher}{suffixes[0]}",
-        f'ExecStart="{original_launcher}"{suffixes[1]}',
+        f"ExecStart={executable}{suffix}"
+        for executable in (original_launcher, f'"{original_launcher}"')
+        for suffix in suffixes
     }
     if command not in accepted_commands:
         raise AutostartError(invalid)

@@ -175,6 +175,7 @@ class OriginalOwnerServePort:
     target_approval_reader: Callable[[], OriginalTargetApproval]
     committed_activation_reader: Callable[[], OriginalCommittedActivation]
     activation_scheduler: Callable[[], object]
+    finalization_registrar: Callable[[Callable[[], dict[str, str]]], object]
     active_build_owner: ActiveBuildOwnerInputs
 
 
@@ -189,6 +190,7 @@ def _qualified_owner_serve_port(
         or not callable(owner_port.target_approval_reader)
         or not callable(owner_port.committed_activation_reader)
         or not callable(owner_port.activation_scheduler)
+        or not callable(owner_port.finalization_registrar)
         or type(owner_port.active_build_owner) is not ActiveBuildOwnerInputs
         or not callable(owner_port.active_build_owner.independent_owner_verifier)
     ):
@@ -2155,6 +2157,9 @@ def cmd_serve(
         ),
         self_update_committed_owner_reader=(
             owner_port.committed_activation_reader if owner_port is not None else None
+        ),
+        self_update_owner_finalization_registrar=(
+            owner_port.finalization_registrar if owner_port is not None else None
         ),
         active_build_owner=(
             owner_port.active_build_owner if owner_port is not None else None

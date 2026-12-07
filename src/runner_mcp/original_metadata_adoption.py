@@ -174,6 +174,37 @@ def _safe_temp_cleanup(directory_fd: int, name: str, owner_fd: int) -> None:
         pass
 
 
+
+def _require_staged_inode(
+    directory_fd: int, name: str, held_fd: int, owner_uid: int,
+) -> None:
+    """Refuse foreign pathname replacement before the owner-only rename.
+
+    The staged FD stays open through cleanup, but rename uses a pathname.
+    In the protected 0700 owner directory, validate that the pathname still
+    identifies the exact originally fsynced inode before each native effect.
+    This does not substitute for external A7 fencing and crash recovery.
+    """
+    try:
+        held = os.fstat(held_fd)
+        current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise MetadataAdoptionDenied("staged metadata inode unavailable") from exc
+    if (
+        not stat.S_ISREG(held.st_mode)
+        or not stat.S_ISREG(current.st_mode)
+        or (held.st_dev, held.st_ino, held.st_uid)
+        != (current.st_dev, current.st_ino, current.st_uid)
+        or held.st_uid != owner_uid
+        or held.st_nlink != 1
+        or current.st_nlink != 1
+        or stat.S_IMODE(held.st_mode) != 0o600
+        or stat.S_IMODE(current.st_mode) != 0o600
+        or held.st_size != current.st_size
+    ):
+        raise MetadataAdoptionDenied("staged metadata pathname replaced")
+
+
 def _guard(owner: ExistingA7Owner, lease: MetadataAdoptionLease) -> None:
     if owner.guard(lease) is not True:
         raise MetadataAdoptionDenied("native owner epoch or A7 recovery guard unavailable")
@@ -393,12 +424,14 @@ def adopt_original_metadata_pair(
                 != lease.prior_compatibility_sha256
             ):
                 raise MetadataAdoptionDenied("compatibility preimage raced")
+            _require_staged_inode(directory_fd, staged[0][0], staged[0][1], lease.uid)
             os.replace(staged[0][0], _COMPAT, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
             changed = True
             os.fsync(directory_fd)
             _guard(native_a7_owner, lease)
             if _digest(_file_bytes(directory_fd, _STATE, lease.uid)) != lease.prior_state_sha256:
                 raise MetadataAdoptionDenied("installed state preimage raced")
+            _require_staged_inode(directory_fd, staged[1][0], staged[1][1], lease.uid)
             os.replace(staged[1][0], _STATE, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
             os.fsync(directory_fd)
             _guard(native_a7_owner, lease)

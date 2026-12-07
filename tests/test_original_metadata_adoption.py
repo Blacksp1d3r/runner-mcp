@@ -256,6 +256,71 @@ class PairTests(unittest.TestCase):
         self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
         self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
 
+    def test_foreign_temp_swap_before_first_rename_refused_before_effect(self):
+        # The owner-private pathname must still name the ORIGINAL held inode.
+        # A foreign replacement must remain untouched, not get promoted.
+        calls = [0]
+        real_guard = self.owner.guard
+
+        def guard(lease):
+            calls[0] += 1
+            if calls[0] == 2:
+                temp = next(
+                    p for p in self.path.iterdir()
+                    if p.name.startswith('.self-update-compatibility.json.owner-')
+                    and p.name.endswith('.tmp')
+                )
+                temp.unlink()
+                temp.write_bytes(b'FOREIGN_BEFORE_FIRST_RENAME')
+                temp.chmod(0o600)
+                self.foreign_path = temp
+            return real_guard(lease)
+
+        self.owner.guard = guard
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertEqual(calls[0], 2)
+        self.assertFalse(self.owner.recovery_called)
+        self.assertEqual(
+            self.foreign_path.read_bytes(), b'FOREIGN_BEFORE_FIRST_RENAME'
+        )
+        self.assertEqual((self.path / 'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual(
+            (self.path / 'self-update-compatibility.json').read_bytes(), self.c
+        )
+
+    def test_foreign_temp_swap_before_second_rename_recovers_original_pair(self):
+        # After the first fsynced rename, a changed second staging pathname
+        # must force the existing native owner to restore BOTH preimages.
+        calls = [0]
+        real_guard = self.owner.guard
+
+        def guard(lease):
+            calls[0] += 1
+            if calls[0] == 3:
+                temp = next(
+                    p for p in self.path.iterdir()
+                    if p.name.startswith('.self-update-state.json.owner-')
+                    and p.name.endswith('.tmp')
+                )
+                temp.unlink()
+                temp.write_bytes(b'FOREIGN_BEFORE_SECOND_RENAME')
+                temp.chmod(0o600)
+                self.foreign_path = temp
+            return real_guard(lease)
+
+        self.owner.guard = guard
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertEqual(
+            self.foreign_path.read_bytes(), b'FOREIGN_BEFORE_SECOND_RENAME'
+        )
+        self.assertEqual((self.path / 'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual(
+            (self.path / 'self-update-compatibility.json').read_bytes(), self.c
+        )
+
     def test_guard_deny_before_first_write(self):
         # External owner validates preimages/epoch but withdraws permit before effect.
         original_guard = self.owner.guard

@@ -118,6 +118,37 @@ class PairTests(unittest.TestCase):
         self.assertNotIn('recover', self.owner.calls)
         self.assertEqual(len([p for p in self.path.iterdir() if p.suffix == '.tmp']), 0)
 
+    def test_relative_owner_directory_denied_before_native_begin(self):
+        # Same real directory, but supplied through a relative path: not a
+        # canonical owner-selected configuration root.
+        relative = Path(os.path.relpath(self.path, Path.cwd()))
+        self.assertFalse(relative.is_absolute())
+        with self.assertRaises(MetadataAdoptionDenied):
+            adopt_original_metadata_pair(
+                original_owner_config_dir=relative,
+                lease=self.lease,
+                contract=CONTRACT,
+                native_a7_owner=self.owner,
+                independent_active_revision=NEW,
+            )
+        self.assertEqual(self.owner.calls, [])
+        self.assertEqual((self.path / 'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path / 'self-update-compatibility.json').read_bytes(), self.c)
+
+    def test_string_owner_directory_denied_before_native_begin(self):
+        # Do not silently coerce a caller-selected string into an owner path.
+        with self.assertRaises(MetadataAdoptionDenied):
+            adopt_original_metadata_pair(
+                original_owner_config_dir=str(self.path),
+                lease=self.lease,
+                contract=CONTRACT,
+                native_a7_owner=self.owner,
+                independent_active_revision=NEW,
+            )
+        self.assertEqual(self.owner.calls, [])
+        self.assertEqual((self.path / 'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path / 'self-update-compatibility.json').read_bytes(), self.c)
+
     def test_bad_running_revision_cannot_begin(self):
         with self.assertRaises(MetadataAdoptionDenied):
             self.call(active=OLD)

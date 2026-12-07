@@ -353,6 +353,9 @@ def adopt_original_metadata_pair(
                 lease.next_compatibility_sha256,
             )
         )
+        or not isinstance(original_owner_config_dir, Path)
+        or not original_owner_config_dir.is_absolute()
+        or original_owner_config_dir.is_symlink()
         or type(contract) is not dict
         or contract.get("schema") != 1
     ):

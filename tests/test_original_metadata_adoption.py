@@ -166,7 +166,8 @@ class PairTests(unittest.TestCase):
         # unlink+foreign replacement, then call real cleanup. Old source
         # returned only a CLOSED (device,inode) pair, not this held descriptor.
         from runner_mcp.original_metadata_adoption import (
-            _new_temp, _safe_temp_cleanup,
+            _new_temp,
+            _safe_temp_cleanup,
         )
 
         directory_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
@@ -190,7 +191,8 @@ class PairTests(unittest.TestCase):
 
     def test_own_original_temp_cleanup_removes_only_held_inode(self):
         from runner_mcp.original_metadata_adoption import (
-            _new_temp, _safe_temp_cleanup,
+            _new_temp,
+            _safe_temp_cleanup,
         )
 
         directory_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)

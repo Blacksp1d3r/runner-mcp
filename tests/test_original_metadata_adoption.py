@@ -396,6 +396,40 @@ class PairTests(unittest.TestCase):
         self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
         self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
 
+    def test_same_commit_modified_staged_state_requires_native_recovery(self):
+        # The second native rename can consume an in-place modified staging
+        # inode with identical length and the correct commit field. Full
+        # owner-authored state bytes, not just commit, must match on readback.
+        original_replace = os.replace
+        mutations = []
+
+        def replace_with_inplace_change(src, dst, **kw):
+            if dst == 'self-update-state.json':
+                staged_path = self.path / src
+                original = staged_path.read_bytes()
+                self.assertIn(b'"installed_at"', original)
+                modified = original.replace(b'"installed_at"', b'"installed_ax"')
+                self.assertEqual(len(modified), len(original))
+                staged_path.write_bytes(modified)
+                mutations.append(True)
+            return original_replace(src, dst, **kw)
+
+        with (
+            patch(
+                'runner_mcp.original_metadata_adoption.os.replace',
+                side_effect=replace_with_inplace_change,
+            ),
+            self.assertRaisesRegex(
+                MetadataAdoptionDenied, 'metadata post-adoption readback failed'
+            ),
+        ):
+            self.call()
+        self.assertEqual(mutations, [True])
+        self.assertTrue(self.owner.recovery_called)
+        self.assertNotIn('paired', self.owner.calls)
+        self.assertEqual((self.path / 'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path / 'self-update-compatibility.json').read_bytes(), self.c)
+
     def test_paired_failure_invokes_native_recover_and_no_false_success(self):
         self.owner.fail_paired = True
         with self.assertRaises(MetadataAdoptionDenied):

@@ -441,8 +441,8 @@ def adopt_original_metadata_pair(
             if (
                 _digest(_file_bytes(directory_fd, _COMPAT, lease.uid))
                 != lease.next_compatibility_sha256
-                or json.loads(_file_bytes(directory_fd, _STATE, lease.uid)).get("commit")
-                != lease.target_commit
+                or _digest(_file_bytes(directory_fd, _STATE, lease.uid))
+                != _digest(next_state)
             ):
                 raise MetadataAdoptionDenied("metadata post-adoption readback failed")
             if native_a7_owner.paired(lease) is not True:

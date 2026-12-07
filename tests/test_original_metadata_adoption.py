@@ -161,6 +161,99 @@ class PairTests(unittest.TestCase):
         self.call()
         self.assertEqual(p.read_bytes(), b'PRESERVE')
 
+    def test_open_original_temp_fd_prevents_foreign_inode_reuse(self):
+        # Actual Linux filesystem: hold the original opened temp through
+        # unlink+foreign replacement, then call real cleanup. Old source
+        # returned only a CLOSED (device,inode) pair, not this held descriptor.
+        from runner_mcp.original_metadata_adoption import (
+            _new_temp, _safe_temp_cleanup,
+        )
+
+        directory_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            name, held_fd = _new_temp(directory_fd, 'self-update-state.json', b'ORIGINAL')
+            try:
+                original = os.fstat(held_fd)
+                self.assertEqual(original.st_nlink, 1)
+                os.unlink(name, dir_fd=directory_fd)
+                replacement = self.path / name
+                replacement.write_bytes(b'FOREIGN_REPLACEMENT_MUST_SURVIVE')
+                replacement.chmod(0o600)
+                self.assertNotEqual(replacement.stat().st_ino, original.st_ino)
+                _safe_temp_cleanup(directory_fd, name, held_fd)
+                self.assertEqual(replacement.read_bytes(), b'FOREIGN_REPLACEMENT_MUST_SURVIVE')
+                self.assertEqual(os.fstat(held_fd).st_nlink, 0)
+            finally:
+                os.close(held_fd)
+        finally:
+            os.close(directory_fd)
+
+    def test_own_original_temp_cleanup_removes_only_held_inode(self):
+        from runner_mcp.original_metadata_adoption import (
+            _new_temp, _safe_temp_cleanup,
+        )
+
+        directory_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            name, held_fd = _new_temp(directory_fd, 'self-update-state.json', b'ORIGINAL')
+            try:
+                self.assertTrue((self.path / name).is_file())
+                _safe_temp_cleanup(directory_fd, name, held_fd)
+                self.assertFalse((self.path / name).exists())
+            finally:
+                os.close(held_fd)
+        finally:
+            os.close(directory_fd)
+
+    def test_normal_pair_closes_all_original_temp_descriptors(self):
+        from runner_mcp import original_metadata_adoption as module
+
+        real_new_temp = module._new_temp
+        held = []
+
+        def observed_new_temp(*args):
+            name, fd = real_new_temp(*args)
+            held.append(fd)
+            return name, fd
+
+        with patch(
+            'runner_mcp.original_metadata_adoption._new_temp',
+            side_effect=observed_new_temp,
+        ):
+            self.call()
+        self.assertEqual(len(held), 2)
+        for fd in held:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    def test_foreign_replacement_during_native_rollback_is_preserved(self):
+        # Real rename path with armed disposable native A7 owner. Foreign
+        # file replaces second temp after compatibility has been fsynced.
+        seen = []
+
+        def guard(_lease):
+            seen.append(True)
+            if len(seen) == 3:
+                temp = next(
+                    p for p in self.path.iterdir()
+                    if p.name.startswith('.self-update-state.json.owner-')
+                    and p.name.endswith('.tmp')
+                )
+                temp.unlink()
+                temp.write_bytes(b'FOREIGN_AFTER_INODE_UNLINK')
+                temp.chmod(0o600)
+                self.foreign_path = temp
+                raise RuntimeError('disposable guard lost after first replace')
+            return True
+
+        self.owner.guard = guard
+        with self.assertRaises(MetadataAdoptionDenied):
+            self.call()
+        self.assertTrue(self.owner.recovery_called)
+        self.assertEqual(self.foreign_path.read_bytes(), b'FOREIGN_AFTER_INODE_UNLINK')
+        self.assertEqual((self.path/'self-update-state.json').read_bytes(), self.s)
+        self.assertEqual((self.path/'self-update-compatibility.json').read_bytes(), self.c)
+
     def test_guard_deny_before_first_write(self):
         # External owner validates preimages/epoch but withdraws permit before effect.
         original_guard = self.owner.guard

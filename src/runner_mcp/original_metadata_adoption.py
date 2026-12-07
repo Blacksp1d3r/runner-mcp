@@ -107,15 +107,19 @@ def _file_bytes(directory_fd: int, name: str, uid: int) -> bytes:
         raise MetadataAdoptionDenied("original metadata unavailable") from exc
 
 
-def _new_temp(directory_fd: int, name: str, raw: bytes) -> tuple[str, tuple[int, int]]:
-    """Only a newly created, inode-owned temp may be cleaned up on failure."""
-    # Fixed target dir belongs to verified owner mode 0700; O_EXCL still required.
+def _new_temp(directory_fd: int, name: str, raw: bytes) -> tuple[str, int]:
+    """Retain the original opened temp inode until EVERY cleanup finishes.
+
+    Reusing only an inode number after close is unsafe: the filesystem may
+    immediately recycle that number for a foreign replacement. The returned
+    descriptor stays open through both metadata renames and A7 reconciliation.
+    """
     for _ in range(3):
         temp_name = f".{name}.owner-{secrets.token_hex(12)}.tmp"
         try:
             fd = os.open(
                 temp_name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=directory_fd,
             )
@@ -125,26 +129,46 @@ def _new_temp(directory_fd: int, name: str, raw: bytes) -> tuple[str, tuple[int,
             raise MetadataAdoptionDenied("exclusive staging unavailable") from exc
         try:
             os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "wb", closefd=False) as handle:
+            # Close only a DUPLICATE after writing. The original opened inode
+            # stays pinned even if another actor unlinks/replaces its pathname.
+            with os.fdopen(os.dup(fd), "wb") as handle:
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
-            info = os.fstat(fd)
+            if os.fstat(fd).st_nlink != 1:
+                raise MetadataAdoptionDenied("original temp inode is no longer unique")
             os.fsync(directory_fd)
-            return temp_name, (info.st_dev, info.st_ino)
+            return temp_name, fd
         except (OSError, ValueError) as exc:
-            info = os.fstat(fd)
-            _safe_temp_cleanup(directory_fd, temp_name, (info.st_dev, info.st_ino))
+            try:
+                _safe_temp_cleanup(directory_fd, temp_name, fd)
+            finally:
+                os.close(fd)
             raise MetadataAdoptionDenied("metadata stage failed") from exc
-        finally:
+        except BaseException:
             os.close(fd)
+            raise
     raise MetadataAdoptionDenied("exclusive metadata temp unavailable")
 
 
-def _safe_temp_cleanup(directory_fd: int, name: str, owner_inode: tuple[int, int]) -> None:
+def _safe_temp_cleanup(directory_fd: int, name: str, owner_fd: int) -> None:
+    """Never unlink a foreign replacement using recycled closed-inode values."""
+    original = os.fstat(owner_fd)
+    if (
+        not stat.S_ISREG(original.st_mode)
+        or original.st_nlink != 1
+        or stat.S_IMODE(original.st_mode) != 0o600
+    ):
+        return
     try:
         current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-        if (current.st_dev, current.st_ino) == owner_inode and stat.S_ISREG(current.st_mode):
+        if (
+            stat.S_ISREG(current.st_mode)
+            and (current.st_dev, current.st_ino, current.st_uid)
+            == (original.st_dev, original.st_ino, original.st_uid)
+            and current.st_nlink == 1
+            and stat.S_IMODE(current.st_mode) == 0o600
+        ):
             os.unlink(name, dir_fd=directory_fd)
     except FileNotFoundError:
         pass
@@ -358,7 +382,7 @@ def adopt_original_metadata_pair(
         # not a new local adoption journal, memory-only boolean or a fake fixture.
         if native_a7_owner.begin(lease) is not True:
             raise MetadataAdoptionDenied("native A7 adoption custody unavailable")
-        staged: list[tuple[str, tuple[int, int]]] = []
+        staged: list[tuple[str, int]] = []
         changed = False
         try:
             staged.append(_new_temp(directory_fd, _COMPAT, serialized_contract))
@@ -414,7 +438,12 @@ def adopt_original_metadata_pair(
                 "original metadata adoption incomplete; native recovery retained"
             ) from exc
         finally:
-            for name, inode in staged:
-                _safe_temp_cleanup(directory_fd, name, inode)
+            try:
+                for name, held_fd in staged:
+                    _safe_temp_cleanup(directory_fd, name, held_fd)
+            finally:
+                # Close EVERY original handle even when one cleanup refuses.
+                for _name, held_fd in staged:
+                    os.close(held_fd)
     finally:
         os.close(directory_fd)

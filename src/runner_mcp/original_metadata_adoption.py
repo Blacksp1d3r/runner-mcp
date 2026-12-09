@@ -70,7 +70,7 @@ def _digest(raw: bytes) -> str:
 
 
 def _file_bytes(directory_fd: int, name: str, uid: int) -> bytes:
-    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(name, flags, dir_fd=directory_fd)
         try:

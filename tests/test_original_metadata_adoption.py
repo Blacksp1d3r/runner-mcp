@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -604,6 +606,46 @@ class PairTests(unittest.TestCase):
             self.call(
                 lease=replace(self.lease, owner_hostname='wrong-other-host')
             )
+        self.assertEqual(self.owner.calls, [])
+
+
+    def test_fifo_preimage_refused_without_blocking(self):
+        # Recovery MUST not hang when an owner-local metadata path changes to
+        # a FIFO between lookup and read; isolate regression in a timed child.
+        original = self.path / 'self-update-state.json'
+        original.unlink()
+        os.mkfifo(original, 0o600)
+        child = '''
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+from runner_mcp.original_metadata_adoption import (
+    MetadataAdoptionDenied, _file_bytes,
+)
+directory_fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    try:
+        _file_bytes(directory_fd, 'self-update-state.json', os.geteuid())
+    except MetadataAdoptionDenied:
+        print('FIFO_DENIED')
+    else:
+        raise SystemExit('UNSAFE_FIFO_ACCEPTED')
+finally:
+    os.close(directory_fd)
+'''
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable, '-I', '-B', '-c', child,
+                    str(Path(__file__).resolve().parents[1] / 'src'),
+                    str(self.path),
+                ],
+                capture_output=True, text=True, timeout=6, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail('owner metadata preimage FIFO blocked native recovery')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'FIFO_DENIED')
         self.assertEqual(self.owner.calls, [])
 
 

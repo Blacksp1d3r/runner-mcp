@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -601,17 +602,35 @@ class SelfUpdateManager:
         if path.exists() and path.is_symlink():
             raise SelfUpdateError("Self-update job metadata is unsafe")
         temporary = path.with_suffix(".tmp")
-        created_temporary = False
+        held_fd = -1
         try:
-            # Never truncate or unlink a foreign stale/symlinked job temp.
-            with temporary.open("x", encoding="utf-8") as handle:
-                created_temporary = True
-                os.fchmod(handle.fileno(), 0o600)
+            # O_EXCL refuses preexisting regular files and stale symlinks.
+            # Retain this actual inode even during failure cleanup, so inode
+            # recycling cannot make an unrelated path look like our own temp.
+            flags = (
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            held_fd = os.open(temporary, flags, 0o600)
+            os.fchmod(held_fd, 0o600)
+            with os.fdopen(os.dup(held_fd), "w", encoding="utf-8") as handle:
                 handle.write(
                     json.dumps(job.public_dict(), sort_keys=True, separators=(",", ":"))
                 )
                 handle.flush()
                 os.fsync(handle.fileno())
+            staged = os.fstat(held_fd)
+            named = temporary.lstat()
+            if (
+                not stat.S_ISREG(staged.st_mode)
+                or staged.st_uid != os.geteuid()
+                or staged.st_nlink != 1
+                or stat.S_IMODE(staged.st_mode) != 0o600
+                or (staged.st_dev, staged.st_ino, staged.st_size)
+                != (named.st_dev, named.st_ino, named.st_size)
+            ):
+                raise OSError("self-update job staging inode changed")
             os.replace(temporary, path)
             os.chmod(path, 0o600)
             directory_fd = os.open(path.parent, os.O_RDONLY)
@@ -620,12 +639,27 @@ class SelfUpdateManager:
             finally:
                 os.close(directory_fd)
         except OSError as exc:
-            if created_temporary:
+            if held_fd >= 0:
                 try:
-                    temporary.unlink(missing_ok=True)
+                    staged = os.fstat(held_fd)
+                    named = temporary.lstat()
+                    if (
+                        stat.S_ISREG(staged.st_mode)
+                        and stat.S_ISREG(named.st_mode)
+                        and staged.st_nlink == 1
+                        and named.st_nlink == 1
+                        and staged.st_uid == os.geteuid()
+                        and stat.S_IMODE(staged.st_mode) == 0o600
+                        and (staged.st_dev, staged.st_ino, staged.st_uid)
+                        == (named.st_dev, named.st_ino, named.st_uid)
+                    ):
+                        temporary.unlink()
                 except OSError:
                     pass
             raise SelfUpdateError("Self-update job metadata could not be persisted") from exc
+        finally:
+            if held_fd >= 0:
+                os.close(held_fd)
 
     def _load_existing_jobs(self) -> None:
         transaction = self._pending_install_transaction()

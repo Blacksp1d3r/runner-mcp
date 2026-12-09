@@ -223,3 +223,42 @@ def test_persist_job_failed_replace_cleans_only_own_temp(
         manager._persist_job(job)
     assert not manager._job_path(job.job_id).exists()
     assert not manager._job_path(job.job_id).with_suffix(".tmp").exists()
+
+
+def test_persist_job_failure_does_not_unlink_foreign_temp_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, job = _owner_job(tmp_path)
+    temporary = manager._job_path(job.job_id).with_suffix(".tmp")
+
+    def foreign_replace(_src, _dst):
+        temporary.unlink()
+        temporary.write_bytes(b"FOREIGN_REPLACEMENT")
+        raise OSError("isolated injected replacement")
+
+    monkeypatch.setattr(os, "replace", foreign_replace)
+    with pytest.raises(SelfUpdateError, match="job metadata"):
+        manager._persist_job(job)
+    assert temporary.read_bytes() == b"FOREIGN_REPLACEMENT"
+    assert not manager._job_path(job.job_id).exists()
+
+
+def test_persist_job_failure_preserves_foreign_symlink_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, job = _owner_job(tmp_path)
+    temporary = manager._job_path(job.job_id).with_suffix(".tmp")
+    sentinel = tmp_path / "owner-foreign-sentinel"
+    sentinel.write_bytes(b"UNCHANGED")
+
+    def foreign_replace(_src, _dst):
+        temporary.unlink()
+        temporary.symlink_to(sentinel)
+        raise OSError("isolated injected symlink replacement")
+
+    monkeypatch.setattr(os, "replace", foreign_replace)
+    with pytest.raises(SelfUpdateError, match="job metadata"):
+        manager._persist_job(job)
+    assert temporary.is_symlink()
+    assert sentinel.read_bytes() == b"UNCHANGED"
+    assert not manager._job_path(job.job_id).exists()

@@ -8,9 +8,9 @@ Existing #1150 had already corrected the original installed-commit and compatibi
 
 ## Narrow corrective use of the existing writer
 
-Use the already established exclusive `temporary.open("x")` pattern, fchmod the new descriptor 0600 **before** writing, flush and fsync the new job status, then use the existing atomic `os.replace` and fsync the parent. Delete the temp in error cleanup **only if this call successfully created it**. Never overwrite or delete an old regular temp or symlink.
+Use the already established exclusive `temporary.open("x")` pattern, fchmod the new descriptor 0600 **before** writing, flush and fsync the new job status, then use the existing atomic `os.replace` and fsync the parent. Keep the original temp file descriptor open through write, rename and error cleanup. Delete the temp in error cleanup **only while the pathname still identifies the identical held original inode**. An ever-created boolean by itself is insufficient after foreign inode substitution. Never overwrite or delete an old regular temp or symlink.
 
-Isolated positive/regression cases: stale temp symlink must neither clobber sentinel nor be removed; stale regular temp unchanged; ordinary initial and subsequent job-status replacement succeeds with 0600 and no temp left; injected atomic replace failure cleans only a newly created temp.
+Isolated positive/regression cases: stale temp symlink must neither clobber sentinel nor be removed; stale regular temp unchanged; ordinary initial and subsequent job-status replacement succeeds with 0600 and no temp left; injected atomic replace failure cleans only a newly created temp; a foreign regular or symlink replacement just before a failing replace remains untouched.
 
 ## Authority limit
 

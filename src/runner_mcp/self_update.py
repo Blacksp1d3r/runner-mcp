@@ -601,19 +601,30 @@ class SelfUpdateManager:
         if path.exists() and path.is_symlink():
             raise SelfUpdateError("Self-update job metadata is unsafe")
         temporary = path.with_suffix(".tmp")
+        created_temporary = False
         try:
-            temporary.write_text(
-                json.dumps(job.public_dict(), sort_keys=True, separators=(",", ":")),
-                encoding="utf-8",
-            )
-            os.chmod(temporary, 0o600)
+            # Never truncate or unlink a foreign stale/symlinked job temp.
+            with temporary.open("x", encoding="utf-8") as handle:
+                created_temporary = True
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(
+                    json.dumps(job.public_dict(), sort_keys=True, separators=(",", ":"))
+                )
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(temporary, path)
             os.chmod(path, 0o600)
-        except OSError as exc:
+            directory_fd = os.open(path.parent, os.O_RDONLY)
             try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError as exc:
+            if created_temporary:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise SelfUpdateError("Self-update job metadata could not be persisted") from exc
 
     def _load_existing_jobs(self) -> None:

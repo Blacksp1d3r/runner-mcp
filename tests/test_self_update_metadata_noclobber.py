@@ -7,11 +7,18 @@ current runtime or production metadata participates.
 from __future__ import annotations
 
 import json
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from runner_mcp.self_update import SelfUpdateError, SelfUpdateManager
+from runner_mcp.self_update import (
+    SelfUpdateError,
+    SelfUpdateJob,
+    SelfUpdateJobState,
+    SelfUpdateManager,
+)
 
 OLD = "0" * 40
 NEW = "1" * 40
@@ -155,3 +162,64 @@ def test_compatibility_record_keeps_normal_atomic_path(
     assert json.loads(path.read_text(encoding="utf-8")) == contract
     assert path.stat().st_mode & 0o777 == 0o600
     assert not (tmp_path / "self-update-compatibility.tmp").exists()
+
+
+def _owner_job(tmp_path: Path) -> tuple[SelfUpdateManager, SelfUpdateJob]:
+    manager = _manager(tmp_path)
+    manager.jobs_root = tmp_path
+    job = SelfUpdateJob(
+        job_id="a" * 32,
+        commit=NEW,
+        state=SelfUpdateJobState.QUEUED,
+        created_at=datetime.now(UTC),
+    )
+    return manager, job
+
+
+def test_persist_job_never_clobbers_stale_symlink_temp(tmp_path: Path) -> None:
+    manager, job = _owner_job(tmp_path)
+    target = tmp_path / "independent-owner-sentinel"
+    target.write_bytes(b"FOREIGN_UNCHANGED")
+    temporary = manager._job_path(job.job_id).with_suffix(".tmp")
+    temporary.symlink_to(target)
+    with pytest.raises(SelfUpdateError, match="job metadata"):
+        manager._persist_job(job)
+    assert target.read_bytes() == b"FOREIGN_UNCHANGED"
+    assert temporary.is_symlink()
+    assert not manager._job_path(job.job_id).exists()
+
+
+def test_persist_job_preserves_foreign_existing_temp(tmp_path: Path) -> None:
+    manager, job = _owner_job(tmp_path)
+    temporary = manager._job_path(job.job_id).with_suffix(".tmp")
+    temporary.write_bytes(b"FOREIGN_TEMP_UNCHANGED")
+    with pytest.raises(SelfUpdateError, match="job metadata"):
+        manager._persist_job(job)
+    assert temporary.read_bytes() == b"FOREIGN_TEMP_UNCHANGED"
+    assert not manager._job_path(job.job_id).exists()
+
+
+def test_persist_job_normal_atomic_update_is_private(tmp_path: Path) -> None:
+    manager, job = _owner_job(tmp_path)
+    manager._persist_job(job)
+    path = manager._job_path(job.job_id)
+    assert json.loads(path.read_bytes())["job_id"] == job.job_id
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not path.with_suffix(".tmp").exists()
+    job.state = SelfUpdateJobState.COMPLETED
+    manager._persist_job(job)
+    assert json.loads(path.read_bytes())["state"] == "completed"
+    assert not path.with_suffix(".tmp").exists()
+
+
+def test_persist_job_failed_replace_cleans_only_own_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, job = _owner_job(tmp_path)
+    def fail_replace(_src, _dst):
+        raise OSError("isolated injected failure")
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(SelfUpdateError, match="job metadata"):
+        manager._persist_job(job)
+    assert not manager._job_path(job.job_id).exists()
+    assert not manager._job_path(job.job_id).with_suffix(".tmp").exists()

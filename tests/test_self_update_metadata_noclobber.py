@@ -18,6 +18,8 @@ from runner_mcp.self_update import (
     SelfUpdateJob,
     SelfUpdateJobState,
     SelfUpdateManager,
+    _write_restart_marker,
+    restart_marker_path,
 )
 
 OLD = "0" * 40
@@ -262,3 +264,75 @@ def test_persist_job_failure_preserves_foreign_symlink_replacement(
     assert temporary.is_symlink()
     assert sentinel.read_bytes() == b"UNCHANGED"
     assert not manager._job_path(job.job_id).exists()
+
+
+def test_restart_marker_raced_foreign_symlink_is_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = restart_marker_path(tmp_path, "server")
+    temporary = path.with_suffix(".tmp")
+    sentinel = tmp_path / "independent-marker-sentinel"
+    sentinel.write_bytes(b"FOREIGN_UNCHANGED")
+    actual_exists = Path.exists
+
+    def insert_after_absence_check(candidate):
+        present = actual_exists(candidate)
+        if candidate == temporary and not present:
+            temporary.symlink_to(sentinel)
+        return present
+
+    monkeypatch.setattr(Path, "exists", insert_after_absence_check)
+    with pytest.raises(SelfUpdateError, match="restart marker"):
+        _write_restart_marker(tmp_path, "server", NEW)
+    assert sentinel.read_bytes() == b"FOREIGN_UNCHANGED"
+    assert temporary.is_symlink()
+    assert not path.is_file()
+
+
+def test_restart_marker_normal_once_is_private_and_durable(tmp_path: Path) -> None:
+    _write_restart_marker(tmp_path, "server", NEW)
+    path = restart_marker_path(tmp_path, "server")
+    assert path.read_text(encoding="utf-8") == NEW + "\n"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not path.with_suffix(".tmp").exists()
+    with pytest.raises(SelfUpdateError, match="already pending"):
+        _write_restart_marker(tmp_path, "server", NEW)
+
+
+def test_restart_marker_replace_failure_preserves_foreign_inode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = restart_marker_path(tmp_path, "server")
+    temporary = path.with_suffix(".tmp")
+
+    def foreign_replace(_src, _dst):
+        temporary.unlink()
+        temporary.write_bytes(b"UNRELATED_TEMP")
+        raise OSError("isolated injected replacement failure")
+
+    monkeypatch.setattr(os, "replace", foreign_replace)
+    with pytest.raises(SelfUpdateError, match="restart marker"):
+        _write_restart_marker(tmp_path, "server", NEW)
+    assert temporary.read_bytes() == b"UNRELATED_TEMP"
+    assert not path.exists()
+
+
+def test_restart_marker_replace_failure_preserves_foreign_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = restart_marker_path(tmp_path, "server")
+    temporary = path.with_suffix(".tmp")
+    sentinel = tmp_path / "foreign-marker-owner"
+    sentinel.write_bytes(b"PRESERVE")
+
+    def foreign_replace(_src, _dst):
+        temporary.unlink()
+        temporary.symlink_to(sentinel)
+        raise OSError("isolated injected symlink replacement")
+
+    monkeypatch.setattr(os, "replace", foreign_replace)
+    with pytest.raises(SelfUpdateError, match="restart marker"):
+        _write_restart_marker(tmp_path, "server", NEW)
+    assert temporary.is_symlink()
+    assert sentinel.read_bytes() == b"PRESERVE"
+    assert not path.exists()

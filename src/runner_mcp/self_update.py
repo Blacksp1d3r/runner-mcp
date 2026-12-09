@@ -208,18 +208,61 @@ def _write_restart_marker(config_dir: Path, component: str, commit: str) -> None
         if not temporary.is_file():
             raise SelfUpdateError("Self-update restart marker is unsafe")
         raise SelfUpdateError("Self-update restart staging file already exists")
+    held_fd = -1
     try:
-        with temporary.open("x", encoding="utf-8") as handle:
+        flags = (
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        held_fd = os.open(temporary, flags, 0o600)
+        os.fchmod(held_fd, 0o600)
+        with os.fdopen(os.dup(held_fd), "w", encoding="utf-8") as handle:
             handle.write(commit + "\n")
-        os.chmod(temporary, 0o600)
+            handle.flush()
+            os.fsync(handle.fileno())
+        staged = os.fstat(held_fd)
+        named = temporary.lstat()
+        if (
+            not stat.S_ISREG(staged.st_mode)
+            or staged.st_uid != os.geteuid()
+            or staged.st_nlink != 1
+            or stat.S_IMODE(staged.st_mode) != 0o600
+            or (staged.st_dev, staged.st_ino, staged.st_size)
+            != (named.st_dev, named.st_ino, named.st_size)
+            or path.exists()
+            or path.is_symlink()
+        ):
+            raise OSError("self-update restart staging inode changed")
         os.replace(temporary, path)
         os.chmod(path, 0o600)
-    except OSError as exc:
+        directory_fd = os.open(path.parent, os.O_RDONLY)
         try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as exc:
+        if held_fd >= 0:
+            try:
+                staged = os.fstat(held_fd)
+                named = temporary.lstat()
+                if (
+                    stat.S_ISREG(staged.st_mode)
+                    and stat.S_ISREG(named.st_mode)
+                    and staged.st_nlink == 1
+                    and named.st_nlink == 1
+                    and staged.st_uid == os.geteuid()
+                    and stat.S_IMODE(staged.st_mode) == 0o600
+                    and (staged.st_dev, staged.st_ino, staged.st_uid)
+                    == (named.st_dev, named.st_ino, named.st_uid)
+                ):
+                    temporary.unlink()
+            except OSError:
+                pass
         raise SelfUpdateError("Self-update restart marker could not be written") from exc
+    finally:
+        if held_fd >= 0:
+            os.close(held_fd)
 
 
 def _remove_restart_marker(config_dir: Path, component: str) -> None:

@@ -46,3 +46,16 @@ Bewijsketen: [Runner-MCP #341](https://github.com/Blacksp1d3r/runner-mcp/issues/
 **Voorkoming en herstel.** Geen tweede release-import, wheelinstallatie of onnodige `chmod -R` als reactie op een vóórtijdige audit-HOLD. Behoud het oude actieve servicepaar en de nieuwe inactieve kandidaat. Een eventuele latere eigenaarsgebonden permissieverharding moet gericht, herstelbaar en onafhankelijk geverifieerd zijn; zij vervangt nooit de oorspronkelijke root-policy, operation, Black-/SQL-epoch, resourceclosure of native JIT.
 
 Bronbewijs: [Runner-MCP #341](https://github.com/Blacksp1d3r/runner-mcp/issues/341); [Fabric #924](https://github.com/Blacksp1d3r/Runner-Fabric/issues/924). Geen private padnamen, proces-ID's of configuratiewaarden zijn in dit document opgenomen.
+
+### Twee afzonderlijke issuerstarts — ownerbevoegdheid is geen broninstallatie
+
+De eigenaargebonden inactieve Fabric-stage en de onafhankelijke **17/17** bron-/RECORD-/importcontrole slaagden fysiek. Dat betekent niet dat de oorspronkelijke draaiende service de nieuwe FIRST-A-imports heeft geladen. Een aanvullende broncontrole in de exacte vrijgegeven Fabric-CLI en de bestaande native-issuerproeven verklaart de operationele volgorde:
+
+1. De originele root-owner legt pas **vlak vóór de bevoegde source-cutover** een authentieke, exacte en tijdsgebonden rootpolicy vast (`activation.ttl_seconds <= 3600`); zonder policy valt de originele CLI bewust op de legacy qualification terug.
+2. Bij de **eerste** beheerste opstart onder de juiste nieuwe Conductorbron wordt de echte pre-epoch-operation na bestaande backend-/listenerpreflight fsynced in de originele UID1001-Conductorstore. De rootgoedkeuring bestaat dan nog niet; de private FIRST-A-registratie wordt daarom **niet** attached. De service kan wel zijn gewone listener bedienen.
+3. Terwijl het exact oorspronkelijke uitgevende serviceproces nog leeft, leest de originele onafhankelijke root-helper de werkelijke uitgegeven operation/selection/issuer-digest. Alleen de echte bevoegde root-owner mag die kandidaat afzonderlijk goedkeuren; de helper verwerpt een historische of vervangen uitgevende PID voor deze muterende stap.
+4. De **tweede** eigenaargebonden en herstelbaar uitgevoerde opstart van dezelfde oorspronkelijke qualification unit moet vervolgens de al goedgekeurde operation opnieuw lezen, niet een nieuwe uitgeven, en de bestaande private pre-epoch ownerregistratie/seal laden. Het eerste PID wordt daarna historisch; onafhankelijke readback accepteert dat uitsluitend met passende rootgoedkeuring én het ongewijzigde originele, duurzame seal.
+
+**Faalmodus.** Eén launcherwijziging of één geslaagde herstart is geen bewijs van volledige FIRST-A. Voorbereide policy die vervalt vóór beide ceremonies, een tweede start vóór rootgoedkeuring, een voortijdig gestopt eerste PID, of een poging een ambigu issuerbestand te wissen en opnieuw uit te geven moet leiden tot `HOLD`, niet tot synthetisch herstel. Geïnstalleerde Conductorbron mag de huidige F35/A7 global-fence- en offline-herstelvereisten niet overschrijven. De gebruikersserver heeft die source-cutover, huidige rootpolicy, native issuer en actuele approval **nog niet** uitgevoerd.
+
+Dit is een documentatiecorrectie in de reeds bestaande reversibele PR; geen nieuwe software, controller, rootauthenticatie, serviceactor of productiewijziging.

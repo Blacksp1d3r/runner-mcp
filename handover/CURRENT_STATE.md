@@ -1,3 +1,14 @@
+<!-- BOOTSTRAP_0_OWNER_DECISION_2026_12_13_AF428 -->
+## 2026-12-13 — #341 / AF428 — actuele beslisstatus PAUSED_FOR_BOOTSTRAP_0
+
+**Bevestigd eigenaarsbesluit, geen nieuw live-effect:** F30 #924 is de enige uitvoerende lane voor de eenmalige, eigenaar-begeleide handmatige BOOTSTRAP-0. Normale FIRST-A/F35/claimhold/A6-ACK-grenzen gelden pas voor opvolgende automatische updates. #341 doet geen ontwikkeling, nieuwe PR's, native updateproeven, wheel-/RECORD-/staging-/serviceherkwalificaties, installatie of Desktop-Commander-acties. Bestaande bewijsstukken en open werk intact.
+
+**Laatst gemelde, niet opnieuw gemeten toestand:** Runner-MCP actief 0.1.232; FIRST-A 0.1.241 gekwalificeerd, bron `5a0bbf7a2784b60cd6acaee377d709c3bfb85169`, wheel SHA256 `0892c87d500e7f4a2c4ae320895ae9f84f172659b9d755edcf39bd8382b0e288`. #2716 `14bd53cd` gekwalificeerd; #2726 `1cab03dd` in groene F30-integratie `dc9371f3`, niet gelijk aan bewezen geladen proces. Verschillende bestaande OLD-bronnen per rol: qualification `ae6b3a09847dc9864a4ada3efcd9a5692dedaf3f` en Agent Bus `c0bf055bc5c0498d9481b477bac19d0f95afb534`; automatische mixed-OLD/OLD-actuator niet volledig bewezen maar **geen BOOTSTRAP-0-voorwaarde**.
+
+**BOOTSTRAP_0=WAIT_F30_EXPLICIT_COMPLETION; FIRST_A_OPERATION=NOT_ISSUED (laatste bekende bewijs); #341=PAUSED_FOR_BOOTSTRAP_0.** F30 verzorgt werkelijk stoppen van schrijvers, aparte venv-/unit-/SQL-back-ups, één testherstel en een echte taak met normale ACK. Niets hiervan is door #341 als uitgevoerd geclaimd. Alleen een reeds bekend concreet handmatig installatie-onveilig defect aan F30 melden. [Bindende issuebeslissing](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7670690027).
+
+---
+
 ## 2026-12-03 — IIT #431 fysieke SSD-proef AANVAARD, cold-boot expliciet UITGESTELD
 
 **Werkelijk fysiek bewezen op de afzonderlijke SSD:** de bestaande Runner-Fabric-mirrormotor synchroniseerde exact één AIfordable-bron (1/1); de bare Git-spiegel doorstond `git fsck` en 1.755 referenties. Een echte Git-bundle is in een afzonderlijke tijdelijke locatie teruggezet met identieke refs en Git-integriteit. Foutinjectie behield de laatst geldige spiegel en een normale retry slaagde. De bundle op dezelfde SSD is **geen** onafhankelijk I4-herstelmedium. F34 blijft stopgezet. [Oorspronkelijk fysieke bewijs](https://github.com/Blacksp1d3r/runner-mcp/issues/431#issuecomment-7359299280).

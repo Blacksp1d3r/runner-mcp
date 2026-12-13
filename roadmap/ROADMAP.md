@@ -1,3 +1,14 @@
+<!-- BOOTSTRAP_0_OWNER_DECISION_2026_12_13_AF428 -->
+## 2026-12-13 — #341 / AF428: PAUSED_FOR_BOOTSTRAP_0 (eigenaarsbesluit)
+
+**Voorrang voor BOOTSTRAP-0:** F30 [#924](https://github.com/Blacksp1d3r/Runner-Fabric/issues/924) is de enige uitvoerende lane. De eerste installatie is één handmatige, door de eigenaar begeleide onderhoudsactie via de bestaande route. FIRST-A, F35-NativeOwner, claimhold en A6/AF585-ACK zijn **geen BOOTSTRAP-0-toelatingsvoorwaarden**; ze blijven relevant voor latere automatische updates. Schrijvers werkelijk stoppen, afzonderlijke oorspronkelijke venv-/unit-/SQL-back-ups behouden, herstel eenmaal op testmachine oefenen en na installatie één echte testtaak met normale ACK: **F30-uitvoering/acceptatie nog niet aangetoond**.
+
+**#341 volledig gepauzeerd:** geen verdere ontwikkeling, PR's, actuator-/JIT-correcties of native updateproeven; geen herhaling van wheel-, RECORD-, staging- of service-identiteitskwalificaties. Handmatige BOOTSTRAP-0 vereist niet de bestaande automatische mixed-OLD/OLD-actuator; de twee uiteenlopende historische bronbaselines en de niet-volledig aangetoonde automatische herstelcompatibiliteit blijven behouden als bewijs voor de latere vervolguitvoering. De gekwalificeerde Runner-MCP FIRST-A 0.1.241 (source `5a0bbf7a2784b60cd6acaee377d709c3bfb85169`, wheel SHA256 `0892c87d500e7f4a2c4ae320895ae9f84f172659b9d755edcf39bd8382b0e288`) blijft ongewijzigd; laatst bekende actieve versie 0.1.232. #2716 `14bd53cd`, #2726 `1cab03dd` in groene F30-integratie `dc9371f3` zijn bronbewijs, geen live-installatiebewijs.
+
+**Heropeningsvoorwaarde:** uitsluitend expliciete F30-melding dat BOOTSTRAP-0 voltooid is; daarna de normale automatische executor vervolledigen. F30 alleen waarschuwen bij reeds bekend concreet defect dat de gestopte, geback-upte handmatige installatie echt onveilig maakt. Historische stukken en open PR's blijven bestaan. [Bindende #341-vastlegging](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7670690027).
+
+---
+
 ## 2026-11-22 — IIT / Infrastructure Inventory & Topology: nieuw eigenaarsbesluit binnen bestaand Facts-programma
 
 **CANONIEKE DETAILROADMAP:** [IIT_INFRASTRUCTURE_INVENTORY_TOPOLOGY.md](IIT_INFRASTRUCTURE_INVENTORY_TOPOLOGY.md). **Hoofdeigenaar: Runner-MCP [#950](https://github.com/Blacksp1d3r/runner-mcp/issues/950); eerste actieve end-to-end pilot: Runner-Fabric [#2084](https://github.com/Blacksp1d3r/Runner-Fabric/issues/2084) onder bestaande Facts-programma [#2062](https://github.com/Blacksp1d3r/Runner-Fabric/issues/2062).** Geen tweede project/framework/registry/agent of grote parallellisatie.

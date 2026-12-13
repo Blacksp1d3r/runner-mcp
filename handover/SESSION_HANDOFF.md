@@ -1,3 +1,14 @@
+<!-- BOOTSTRAP_0_OWNER_DECISION_2026_12_13_AF428 -->
+## 2026-12-13 — #341 / AF428 — overdracht: PAUSED_FOR_BOOTSTRAP_0
+
+**Laatste eigenaarsbesluit prevaleert:** F30 #924 voert als enige lane de eenmalige, handmatige BOOTSTRAP-0 via bestaande onderhouds-/systemd-route uit. Geen FIRST-A/F35-NativeOwner/claimhold/A6/AF585-ACK-eisen voor deze eerste installatie. Werkelijk gestopte schrijvers, afzonderlijke venv-/unit-/SQL-back-ups, één herstelproef op een testmachine, daarna één echte taak met normale ACK zijn het afgesproken F30-acceptatiepad; voltooiing is **NIET GEMELD / NIET GETEST door #341**. Geen automatische actuator nodig voor de handmatige mixed-OLD/OLD-herstelroute.
+
+**Bevroren #341-context:** actief laatst gemeld 0.1.232; 0.1.241 bron `5a0bbf7a2784b60cd6acaee377d709c3bfb85169`, wheel SHA256 `0892c87d500e7f4a2c4ae320895ae9f84f172659b9d755edcf39bd8382b0e288`; gekwalificeerde #2716 `14bd53cd`, #2726 `1cab03dd` opgenomen in groene F30-bron `dc9371f3`. Twee distincte OLD's: qualification `ae6b3a09847dc9864a4ada3efcd9a5692dedaf3f`, Agent Bus `c0bf055bc5c0498d9481b477bac19d0f95afb534`; automatische mixed-OLD/OLD-afhandeling niet volledig bewezen. Wheel, staging, bronnen, bewijs, open PR's ongewijzigd laten.
+
+**Wat deze lane doet:** niets ontwikkelen/kwalificeren/testen/installeren, geen nieuwe PR's, geen Desktop Commander. F30 alleen melden bij concreet reeds bekend defect dat handmatige BOOTSTRAP-0 onveilig maakt. **Pas na expliciete F30-melding BOOTSTRAP-0 voltooid:** normale geautomatiseerde update-executor en openstaande contracten hervatten. [Issue #341 en besluit](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7670690027).
+
+---
+
 ## 2026-12-03 — IIT #431 fysieke AIfordable-only SSD-proef VOLTOOID; herstart uitgesteld
 
 - De bestaande (geen tweede) Runner-Fabric-mirrormotor synchroniseerde werkelijk **één AIfordable-repository** naar een afzonderlijk begrensd SSD-volume: privé-manifest, preflight count=1, 1/1 reconcile, `git fsck` en **1.755 Git-refs** PASS. Een echte bundle-restore naar een aparte tijdelijke locatie met volledige refvergelijking slaagde. Foutinjectie behield de laatst geldige spiegel en een normale retry herstelde de gezonde inventaris. De lokale bundle op dezelfde fysieke SSD is **geen** I4-back-up in een ander foutdomein. F34 blijft stopgezet.

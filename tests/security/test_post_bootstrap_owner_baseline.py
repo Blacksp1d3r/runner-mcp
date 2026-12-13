@@ -60,6 +60,15 @@ class PostBootstrapOwnerReconciliationTests(unittest.TestCase):
         manager._compatibility_record = mock.Mock(return_value=None)
         manager._write_compatibility_record = mock.Mock()
         manager._record_installed_commit = mock.Mock()
+        def original_a7_pair_adopt(
+            commit: str, _digest: str, contract: dict[str, object],
+        ) -> bool:
+            manager._installed_commit.return_value = commit
+            manager._compatibility_record.return_value = contract
+            return True
+        manager._original_baseline_metadata_adopter = mock.Mock(
+            side_effect=original_a7_pair_adopt,
+        )
         self.checkout = {"commit": FOREIGN}
         def sync(_name: str, commit: str) -> None:
             self.checkout["commit"] = commit
@@ -93,10 +102,11 @@ class PostBootstrapOwnerReconciliationTests(unittest.TestCase):
         self.assertEqual(result["commit"], BASE)
         self.assertEqual(result["wheel_sha256"], WHEEL)
         self.manager.source.sync_project_main_commit.assert_called_once_with("runner-mcp", BASE)
-        self.manager._record_installed_commit.assert_called_once_with(
-            BASE, owner_baseline_wheel_sha256=WHEEL,
+        self.manager._original_baseline_metadata_adopter.assert_called_once_with(
+            BASE, WHEEL, {"schema": 1, "requirements": []},
         )
-        self.manager._write_compatibility_record.assert_called_once()
+        self.manager._record_installed_commit.assert_not_called()
+        self.manager._write_compatibility_record.assert_not_called()
 
     def test_already_aligned_is_idempotent_without_reinstall(self) -> None:
         self.checkout["commit"] = BASE
@@ -108,6 +118,7 @@ class PostBootstrapOwnerReconciliationTests(unittest.TestCase):
         self.manager.source.sync_project_main_commit.assert_not_called()
         self.manager._record_installed_commit.assert_not_called()
         self.manager._write_compatibility_record.assert_not_called()
+        self.manager._original_baseline_metadata_adopter.assert_not_called()
 
     def test_missing_original_owner_denies_before_source_mutation(self) -> None:
         self.manager._original_serving_build_provider = None
@@ -116,9 +127,10 @@ class PostBootstrapOwnerReconciliationTests(unittest.TestCase):
         self.manager.source.sync_project_main_commit.assert_not_called()
         self.manager._record_installed_commit.assert_not_called()
 
-    def test_conflicting_prebootstrap_marker_never_overwritten(self) -> None:
+    def test_old_marker_requires_original_a7_pair_custody_before_effect(self) -> None:
         self.manager._installed_commit.return_value = FOREIGN
-        with self.assertRaisesRegex(SelfUpdateError, "conflicts"):
+        self.manager._original_baseline_metadata_adopter = None
+        with self.assertRaisesRegex(SelfUpdateError, "A7 paired"):
             self._invoke()
         self.manager.source.sync_project_main_commit.assert_not_called()
         self.manager._record_installed_commit.assert_not_called()
@@ -130,12 +142,27 @@ class PostBootstrapOwnerReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(SelfUpdateError, "changed"):
             self._invoke()
         self.manager._record_installed_commit.assert_not_called()
+        self.manager._original_baseline_metadata_adopter.assert_not_called()
 
     def test_pending_install_transaction_preserves_preexisting_recovery(self) -> None:
         self.manager._pending_install_transaction = lambda: {"job_id": JOB}
         with self.assertRaisesRegex(SelfUpdateError, "pending work"):
             self._invoke()
         self.manager.source.sync_project_main_commit.assert_not_called()
+
+    def test_a7_pair_denied_does_not_use_individual_metadata_writers(self) -> None:
+        self.manager._original_baseline_metadata_adopter = mock.Mock(return_value=False)
+        with self.assertRaisesRegex(SelfUpdateError, "custody denied"):
+            self._invoke()
+        self.manager._record_installed_commit.assert_not_called()
+        self.manager._write_compatibility_record.assert_not_called()
+
+    def test_a7_pair_success_without_independent_readback_denied(self) -> None:
+        self.manager._original_baseline_metadata_adopter = mock.Mock(return_value=True)
+        with self.assertRaisesRegex(SelfUpdateError, "readback mismatch"):
+            self._invoke()
+        self.manager._record_installed_commit.assert_not_called()
+        self.manager._write_compatibility_record.assert_not_called()
 
     def test_mismatched_trusted_version_is_not_a_release(self) -> None:
         self.manager._original_serving_build_provider = lambda: QualifiedActiveBuild(

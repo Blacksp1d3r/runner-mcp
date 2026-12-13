@@ -185,6 +185,11 @@ class OriginalOwnerServePort:
     baseline_reconciliation_registrar: (
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None
+    # Delegates metadata effects to the already-existing A7 original
+    # paired adoption (#1151), NEVER to local individual JSON writers.
+    baseline_metadata_adopter: (
+        Callable[[str, str, dict[str, object]], bool] | None
+    ) = None
 
 
 def _qualified_owner_serve_port(
@@ -204,6 +209,10 @@ def _qualified_owner_serve_port(
         or (
             owner_port.baseline_reconciliation_registrar is not None
             and not callable(owner_port.baseline_reconciliation_registrar)
+        )
+        or (
+            owner_port.baseline_metadata_adopter is not None
+            and not callable(owner_port.baseline_metadata_adopter)
         )
     ):
         raise OnboardingError("Original authenticated self-update owner port unavailable")
@@ -2176,6 +2185,9 @@ def cmd_serve(
         self_update_owner_baseline_registrar=(
             owner_port.baseline_reconciliation_registrar
             if owner_port is not None else None
+        ),
+        self_update_owner_metadata_adopter=(
+            owner_port.baseline_metadata_adopter if owner_port is not None else None
         ),
         active_build_owner=(
             owner_port.active_build_owner if owner_port is not None else None

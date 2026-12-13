@@ -546,6 +546,9 @@ def build_mcp(
     self_update_owner_baseline_registrar: (
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
+    self_update_owner_metadata_adopter: (
+        Callable[[str, str, dict[str, Any]], bool] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
@@ -729,6 +732,7 @@ def build_mcp(
         original_a7_committed_reader=self_update_committed_owner_reader,
         original_serving_build_provider=active_build_provenance_provider,
         original_serving_wheel_path=original_serving_wheel_path,
+        original_baseline_metadata_adopter=self_update_owner_metadata_adopter,
     )
     _register_original_owner_baseline_reconciler(
         registrar=self_update_owner_baseline_registrar,
@@ -4380,6 +4384,9 @@ def create_app(
     self_update_owner_baseline_registrar: (
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
+    self_update_owner_metadata_adopter: (
+        Callable[[str, str, dict[str, Any]], bool] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     tunnel_expected: bool = False,
@@ -4468,6 +4475,7 @@ def create_app(
             self_update_owner_finalization_registrar
         ),
         self_update_owner_baseline_registrar=self_update_owner_baseline_registrar,
+        self_update_owner_metadata_adopter=self_update_owner_metadata_adopter,
         server_bind_host=server_bind_host,
         server_bind_port=server_bind_port,
         build_identity_provider=current_build_identity,

@@ -93,4 +93,11 @@ jobs:
         env:
           EXPECTED_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh --direct-241
+        run: |
+          set -euo pipefail
+          candidate_version="$(python3.12 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [[ "$candidate_version" == "0.1.245" ]]; then
+            bash scripts/qualify_manual_distribution_roundtrip_ci.sh --direct-241
+          else
+            echo "MCP_DISPOSABLE_DIRECT_241_245_SKIPPED=NOT_245_CANDIDATE"
+          fi

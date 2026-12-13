@@ -907,6 +907,10 @@ class FabricUpdateManager:
                 timeout=timeout,
                 check=False,
                 shell=False,
+                # Git clone and bundle-building children must not inherit the
+                # service's permissive 0002 umask: the private 0700/0600
+                # storage and original atomic NOREPLACE validation stay strict.
+                umask=0o077,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise FabricUpdateError(category) from exc

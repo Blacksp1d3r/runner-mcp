@@ -84,3 +84,39 @@ duurzaam in de PR-beschrijving opgenomen onder `TOOL_BLOCK_V1`. De geweigerde
 uitgevoerd. Dit Failure Museum is een **ander, nieuw onderbouwd technisch
 dossier** in het reeds bestaande projectgeheugen, niet een omweg voor die
 weigering.
+
+## Aanvulling 2026-12-06 — Git-kindprocessen en geërfde umask
+
+Dit is een **afzonderlijke oorzaakklasse** naast de oorspronkelijke TOCTOU.
+Op de originele `github-runner` is de werkelijk draaiende
+Runner-MCP 0.1.232-service onder UID1001 via `/proc` gekwalificeerd met
+`Umask: 0002`. De Control API en SQL Relay draaien onder dezelfde UID
+met `0077`. De broncommit van de huidige Runner-MCP-release,
+`ee3883b4d185b56b9cebd1050c0b2f6fbb6aaa15`, heeft in
+`stage_local_bundle` een direct `git clone`/build-kindproces zonder
+expliciete subprocess-umask. De veilige NOREPLACE-promotie weigert wél
+groepsschrijfbare `source` en `bundle` (mode & `0022`). De permissiecheck
+zelf is **correct en mag niet verzwakt worden**.
+
+Een op dezelfde originele host en hetzelfde bestandssysteem gemaakte
+wegwerp-fixture met een echte lokale, netwerkloze `git clone` gaf:
+kind-umask `0002` → doelmap `0775` (weigeren); kind-umask `0077`
+→ doelmap `0700` (veilig). De fixture is opgeruimd. Zo is de specifieke
+foutketen op bron- en bestandssysteemniveau reproduceerbaar, **zonder**
+te beweren dat een oude productiejob precies dit pad al bereikte.
+
+Vervolgbroncorrectie: [draft PR #1152](https://github.com/Blacksp1d3r/runner-mcp/pull/1152)
+zet `umask=0o077` uitsluitend op de reeds bestaande begrensde Git- en
+bundelbouw-**subprocessen** (Python >=3.12), zonder procesglobale wijziging
+of alternatieve updater. Nieuwe tests controleren zowel het kindargument
+als de daadwerkelijk op disk aangemaakte privémap. Het originele
+`renameat2(RENAME_NOREPLACE)`, de `O_NOFOLLOW`/eigenaarschecks en
+rollback blijven exact behouden.
+
+Operationeel: de originele installatie-/systemd-/RECORD-bewijscontrole
+onder UID0 is voorbereid maar nog niet uitgevoerd. Dit is geen vrijgave
+voor de originele A→B-campagne: #341 heeft de huidige main .242 exact
+gepind, #1150 reserveert reeds .243 en de gestapelde #1151 .244. #1152
+blijft DRAFT met tijdelijke CI-versie .243 en moet na die eerdere
+stappen opnieuw op de juiste volgende patch worden gestapeld.
+`F30_GO=NO`, geen originele release-/service-/Black-/SQL-/CI-wijziging.

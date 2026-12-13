@@ -66,6 +66,16 @@ case "${1:-}" in
     baseline="ce327e5db688fe6bae835a4c181824320f01f762"
     expected_baseline="0.1.88"
     ;;
+  --direct-241)
+    # Exact de werkelijk op BOOTSTRAP-0 geactiveerde bronrevisie, uitsluitend
+    # als HERBOUWD source-wheel in disposable CI; geen productiewheelattest.
+    if [[ "$candidate_version" != "0.1.245" ]]; then
+      echo "STOP: directe 0.1.241-proef vereist exact kandidaat 0.1.245" >&2
+      exit 2
+    fi
+    baseline="5a0bbf7a2784b60cd6acaee377d709c3bfb85169"
+    expected_baseline="0.1.241"
+    ;;
   *)
     echo "STOP: onbekende CI-bronbaseline" >&2
     exit 2
@@ -195,7 +205,11 @@ verify "$baseline_version"
   --force-reinstall "$wheel_candidate" >/dev/null
 verify "$candidate_version"
 
-if [[ "$baseline_version" == "$previous_version" ]]; then
+if [[ "${1:-}" == "--direct-241" ]]; then
+  echo "MCP_DISPOSABLE_DIRECT_241_245_INSTALL_SYSTEMD_HEALTH_ROLLBACK_REINSTALL=PASS"
+  echo "MCP_DISPOSABLE_DIRECT_241_SOURCE_COMMIT=5a0bbf7a2784b60cd6acaee377d709c3bfb85169"
+  echo "MCP_DISPOSABLE_DIRECT_241_REBUILT_WHEEL_EQUALS_ORIGINAL_LOADED_WHEEL=NOT_ATTESTED"
+elif [[ "$baseline_version" == "$previous_version" ]]; then
   echo "MCP_DISPOSABLE_PY312_MANUAL_${previous_patch}_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"
 else
   echo "MCP_DISPOSABLE_PY312_HISTORICAL_SOURCE_088_${candidate_version##*.}_ROLLBACK_REUPGRADE=PASS"

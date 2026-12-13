@@ -279,6 +279,90 @@ class ExactOriginalWheelStagingTests(unittest.TestCase):
             )
 
 
+class OriginalPreactivationMetadataPairTests(unittest.TestCase):
+    """The protected original two-file transition is AFTER a loaded target."""
+
+    def setUp(self) -> None:
+        manager = object.__new__(SelfUpdateManager)
+        manager._require_authenticated_candidate_admission = True
+        manager._retain_activation_baseline = True
+        manager._original_baseline_metadata_adopter = mock.Mock(return_value=True)
+        self.old_contract = {"schema": 1, "dependency": "old"}
+        self.new_contract = {"schema": 1, "dependency": "new"}
+        self.transaction = {
+            "job_id": JOB,
+            "target_commit": NEXT,
+            "baseline_commit": BASE,
+            "rollback_capable": True,
+        }
+        manager._pending_install_transaction = mock.Mock(
+            side_effect=lambda: dict(self.transaction),
+        )
+        manager._installed_commit = mock.Mock(return_value=BASE)
+        manager._compatibility_record = mock.Mock(return_value=self.old_contract)
+        manager._record_installed_commit = mock.Mock()
+        manager._write_compatibility_record = mock.Mock()
+        self.manager = manager
+
+    def _invoke(self) -> None:
+        self.manager._persist_or_defer_target_metadata(
+            job_id=JOB,
+            target_commit=NEXT,
+            baseline_commit=BASE,
+            baseline_contract=self.old_contract,
+            target_contract=self.new_contract,
+        )
+
+    def test_owner_preserves_both_old_records_until_actual_activation(self) -> None:
+        self._invoke()
+        self.manager._record_installed_commit.assert_not_called()
+        self.manager._write_compatibility_record.assert_not_called()
+        self.manager._original_baseline_metadata_adopter.assert_not_called()
+
+    def test_wrong_transaction_ownership_or_baseline_refuses_all_writes(self) -> None:
+        for field, altered in (
+            ("job_id", "a" * 32),
+            ("target_commit", FOREIGN),
+            ("baseline_commit", FOREIGN),
+            ("rollback_capable", False),
+        ):
+            with self.subTest(field=field):
+                self.transaction[field] = altered
+                with self.assertRaisesRegex(SelfUpdateError, "custody"):
+                    self._invoke()
+                self.transaction[field] = {
+                    "job_id": JOB,
+                    "target_commit": NEXT,
+                    "baseline_commit": BASE,
+                    "rollback_capable": True,
+                }[field]
+        self.manager._record_installed_commit.assert_not_called()
+        self.manager._write_compatibility_record.assert_not_called()
+
+    def test_missing_a7_owner_or_original_metadata_denies_activation_pair(self) -> None:
+        self.manager._original_baseline_metadata_adopter = None
+        with self.assertRaisesRegex(SelfUpdateError, "custody"):
+            self._invoke()
+        self.manager._original_baseline_metadata_adopter = mock.Mock(return_value=True)
+        self.manager._installed_commit.return_value = None
+        with self.assertRaisesRegex(SelfUpdateError, "custody"):
+            self._invoke()
+        self.manager._installed_commit.return_value = BASE
+        self.manager._compatibility_record.return_value = None
+        with self.assertRaisesRegex(SelfUpdateError, "custody"):
+            self._invoke()
+        self.manager._record_installed_commit.assert_not_called()
+        self.manager._write_compatibility_record.assert_not_called()
+
+    def test_legacy_non_owner_recording_behavior_not_silently_removed(self) -> None:
+        self.manager._require_authenticated_candidate_admission = False
+        self._invoke()
+        self.manager._record_installed_commit.assert_called_once_with(NEXT)
+        self.manager._write_compatibility_record.assert_called_once_with(
+            self.new_contract,
+        )
+
+
 class CurrentBaselinePreinstallGuardTests(unittest.TestCase):
     def setUp(self) -> None:
         manager = object.__new__(SelfUpdateManager)

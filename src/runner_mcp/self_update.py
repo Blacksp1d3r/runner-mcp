@@ -1424,6 +1424,47 @@ class SelfUpdateManager:
         except PackageInstallError:
             pass
 
+    def _persist_or_defer_target_metadata(
+        self,
+        *,
+        job_id: str,
+        target_commit: str,
+        baseline_commit: str | None,
+        baseline_contract: dict[str, Any],
+        target_contract: dict[str, Any],
+    ) -> None:
+        """Behoud de beschermde OLD-pair tot de nieuwe generatie werkelijk draait.
+
+        Bij originele owner-gestuurde updates maakt alleen de bestaande
+        post-activation A7-paaradoptie de commit/compatibility-overgang.
+        Twee losse pre-restart renames zijn niet crash-atomair. De bestaande
+        niet-owner-route behoudt zijn historische afzonderlijke writers.
+        """
+        if not self._require_authenticated_candidate_admission:
+            self._record_installed_commit(target_commit)
+            self._write_compatibility_record(target_contract)
+            return
+        transaction = self._pending_install_transaction()
+        if (
+            not self._retain_activation_baseline
+            or self._original_baseline_metadata_adopter is None
+            or transaction is None
+            or transaction.get("job_id") != job_id
+            or transaction.get("target_commit") != target_commit
+            or transaction.get("baseline_commit") != baseline_commit
+            or transaction.get("rollback_capable") is not True
+            or self._installed_commit() != baseline_commit
+            or self._compatibility_record() != baseline_contract
+        ):
+            raise SelfUpdateError(
+                "Original A7 metadata pair recovery custody unavailable"
+            )
+        # Beide originele records blijven byte-identiek tijdens de native
+        # servicewissel. Pas na onafhankelijke loaded-target-verificatie mag
+        # de bestaande A7 eigenaar zijn beschermd paar adopteren/herstellen.
+        # De bestaande A7 COMMITTED-finalisatie vereist vervolgens reeds
+        # de doelcommit in metadata, echte actieve code en SAME-job receipt.
+
     def _record_installed_commit(self, commit: str) -> None:
         path = self._state_path()
         if path.is_symlink():
@@ -1590,7 +1631,19 @@ class SelfUpdateManager:
                 raise SelfUpdateError(
                     "Runner MCP self-update recovery source verification failed"
                 )
-            self._record_installed_commit(baseline_commit)
+            if self._require_authenticated_candidate_admission:
+                # A7 moet een eventuele onderbroken POST-activation paaradoptie
+                # eerst byte-exact terugzetten. De gewone recovery mag geen
+                # vervangend tijdstempel of gefingeerd OLD-compat record maken.
+                if (
+                    self._installed_commit() != baseline_commit
+                    or self._compatibility_record() != _compatibility_contract(root)
+                ):
+                    raise SelfUpdateError(
+                        "Original A7 paired metadata recovery remains required"
+                    )
+            else:
+                self._record_installed_commit(baseline_commit)
 
             with self._lock:
                 job = self._jobs.get(job_id)
@@ -1988,6 +2041,14 @@ class SelfUpdateManager:
                         baseline_commit=baseline_commit,
                         baseline_wheel_sha256=baseline_wheel_sha256,
                     )
+                if self._require_authenticated_candidate_admission and (
+                    not self._retain_activation_baseline
+                    or self._original_baseline_metadata_adopter is None
+                ):
+                    failure_category = "original_metadata_recovery_unavailable"
+                    raise SelfUpdateError(
+                        "Original A7 paired metadata recovery is not registered"
+                    )
                 try:
                     self._package_installer.begin_transaction(
                         job_id=job_id,
@@ -2094,8 +2155,13 @@ class SelfUpdateManager:
                         "Runner MCP self-install failed and was rolled back"
                     ) from install_exc
 
-                self._record_installed_commit(job.commit)
-                self._write_compatibility_record(target_contract)
+                self._persist_or_defer_target_metadata(
+                    job_id=job_id,
+                    target_commit=job.commit,
+                    baseline_commit=baseline_commit,
+                    baseline_contract=baseline_contract,
+                    target_contract=target_contract,
+                )
                 _write_restart_markers(
                     self.config_dir,
                     job.commit,

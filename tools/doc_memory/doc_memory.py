@@ -19,7 +19,7 @@ Werking (subcommando's)
                   naar maandarchieven en schrijft een manifest met hashes.
     verify-split  Reconstrueert het originele bestand uit actief bestand +
                   archieven en vergelijkt de SHA-256 met het origineel.
-    precommit     CI-light: lokale controle van gewijzigde documentatie vóór commit
+    weekly        Controleert 30/30, verplaatst exact beoordeelde historie naar\n                  een vast append-only BACKUP-bestand per document.\n    precommit     CI-light: lokale controle van gewijzigde documentatie vóór commit
                   of PR, met een ontvangstbewijs gebonden aan de exacte tree-SHA.
     install-hook  Installeert die controle als lokale git pre-commit-hook.
 
@@ -344,7 +344,7 @@ def scan_infra(root: Path, config: dict) -> tuple[list[str], list[str]]:
             continue
         summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
         message = f"{path.relative_to(root)}: mogelijke infrastructuurdata ({summary})"
-        (errors if ".archive-" in path.name else warnings).append(message)
+        (errors if ".archive-" in path.name or path.name.endswith("_BACKUP.md") else warnings).append(message)
     return warnings, errors
 
 
@@ -390,6 +390,7 @@ def command_check(args: argparse.Namespace) -> int:
     config = load_config(Path(args.config))
     warnings, errors = check_budgets(root, config, args.base)
     errors += check_archives(root, config)
+    errors += check_fixed_backups(root, args.base)
     errors += check_frozen(root, config)
     errors += check_active_policy(root, config)
     infra_warnings, infra_errors = scan_infra(root, config)
@@ -488,6 +489,9 @@ def command_split(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     rel = args.file
     source_path = root / rel
+    if rel in WEEKLY_PATHS and (root / backup_path(rel)).exists():
+        print("FOUT: permanent backup exists; use weekly, not monthly split.")
+        return 1
     if source_path.name.casefold() == "agents.md":
         print("FOUT: AGENTS.md is actieve instructie; automatisch archiveren is niet toegestaan.")
         return 1
@@ -783,6 +787,7 @@ def command_precommit(args: argparse.Namespace) -> int:
     md = [f for f in changed if f.endswith(".md")]
     warnings, errors = check_budgets(root, config, None)
     errors += check_archives(root, config)
+    errors += check_fixed_backups(root, args.base or "HEAD")
     errors += check_frozen(root, config)
     errors += check_active_policy(root, config)
     allow = [re.compile(p) for p in config.get("infra_allow_patterns", [])]
@@ -861,6 +866,244 @@ def command_install_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+
+# Fixed backups: readable records with byte-exact SHA verification.
+WEEKLY_PATHS = (
+    "roadmap/ROADMAP.md", "handover/CURRENT_STATE.md",
+    "handover/SESSION_HANDOFF.md", "roadmap/DEPENDENCIES.md",
+    "handover/AGENT_EXCHANGE.md",
+)
+BACKUP_HEADER = "# Permanent doc-memory backup (append-only)\n\n"
+BACKUP_RECORD = re.compile(
+    r"<!-- doc-memory-backup/v1 sha256=([0-9a-f]{64}) bytes=([0-9]+) -->\n"
+)
+BACKUP_END = b"\n<!-- /doc-memory-backup -->\n"
+
+
+def backup_path(rel: str) -> str:
+    """One permanent sibling per active file; no period filenames."""
+    path = Path(rel)
+    return (path.parent / (path.stem + "_BACKUP.md")).as_posix()
+
+
+def backup_records(raw: bytes) -> list[bytes]:
+    """Parse length-framed UTF-8 records and verify every exact payload."""
+    header = BACKUP_HEADER.encode()
+    if not raw.startswith(header):
+        raise ValueError("invalid backup header")
+    pos = len(header)
+    records = []
+    pattern = re.compile(BACKUP_RECORD.pattern.encode())
+    while pos < len(raw):
+        match = pattern.match(raw, pos)
+        if not match:
+            raise ValueError("invalid backup record")
+        end = match.end() + int(match[2])
+        payload = raw[match.end():end]
+        if (len(payload) != int(match[2])
+                or hashlib.sha256(payload).hexdigest().encode() != match[1]
+                or raw[end:end + len(BACKUP_END)] != BACKUP_END):
+            raise ValueError("backup length/hash/end mismatch")
+        payload.decode("utf-8")
+        records.append(payload)
+        pos = end + len(BACKUP_END)
+    return records
+
+
+def backup_append(raw: bytes, payloads: list[bytes]) -> bytes:
+    """Keep earlier bytes untouched; skip payloads already stored exactly."""
+    records = backup_records(raw)
+    for payload in payloads:
+        if not payload or any(payload in record for record in records):
+            continue
+        digest = hashlib.sha256(payload).hexdigest()
+        raw += (f"<!-- doc-memory-backup/v1 sha256={digest} bytes={len(payload)} -->\n"
+                .encode() + payload + BACKUP_END)
+        records.append(payload)
+    backup_records(raw)
+    return raw
+
+
+def check_fixed_backups(root: Path, base: str | None = None) -> list[str]:
+    """Verify records and optionally prove append-only against the Git base."""
+    errors = []
+    if base:
+        verified = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", f"{base}^{{commit}}"],
+            capture_output=True, check=False,
+        )
+        if verified.returncode:
+            return ["fixed backup comparison base unavailable"]
+    for rel in WEEKLY_PATHS:
+        dest = backup_path(rel)
+        path = root / dest
+        previous = None
+        if base:
+            proc = subprocess.run(
+                ["git", "-C", str(root), "show", f"{base}:{dest}"],
+                capture_output=True, check=False,
+            )
+            if proc.returncode == 0:
+                previous = proc.stdout
+        if not path.exists():
+            if previous is not None:
+                errors.append(f"{dest}: permanent backup removed")
+            continue
+        try:
+            raw = path.read_bytes()
+            backup_records(raw)
+            if previous is not None and not raw.startswith(previous):
+                raise ValueError("existing backup is not an exact prefix")
+        except (ValueError, UnicodeError) as exc:
+            errors.append(f"{dest}: {exc}")
+    return errors
+
+
+def weekly_date(section: Section):
+    """Use the heading date or an explicit actual edit date, not incidental dates."""
+    from datetime import date
+
+    if not section.date:
+        return None
+    values = [section.date] + re.findall(
+        r"DOC_MEMORY_UPDATED:\s*(20\d\d-[01]\d-[0-3]\d)", section.text
+    )
+    try:
+        return max(date.fromisoformat(value) for value in values)
+    except ValueError:
+        return None
+
+
+def weekly_candidates(sections: list[Section], today):
+    """Keep 30 days AND 30 newest entries; retain heading/date ties and uncertainty."""
+    from datetime import date, timedelta
+
+    dates = {s.index: weekly_date(s) for s in sections if s.index}
+    ranked = sorted((d for d in dates.values() if d is not None), reverse=True)
+    headings = sorted((s.date for s in sections if s.date), reverse=True)
+    if len(ranked) <= 30 or len(headings) <= 30:
+        return []
+    boundary = ranked[29]
+    heading_boundary = headings[29]
+    cutoff = today - timedelta(days=30)
+
+    def old_mentions(section):
+        try:
+            return all(date.fromisoformat(value) < cutoff
+                       for value in ISO_DATE.findall(section.text))
+        except ValueError:
+            return False
+
+    return [
+        s for s in sections
+        if s.index and dates[s.index] is not None and s.date
+        and dates[s.index] < cutoff and dates[s.index] < boundary
+        and s.date < heading_boundary and old_mentions(s)
+        and not keep_active_section(s)
+    ]
+
+
+def recent_baseline(root: Path, base: str, today) -> dict[str, set[str]]:
+    """Require a proven Git ancestor from before the retention boundary."""
+    from datetime import date, timedelta
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, check=True
+        ).stdout
+
+    git("merge-base", "--is-ancestor", base, "HEAD")
+    committed = date.fromisoformat(git("show", "-s", "--format=%cs", base).decode().strip())
+    if committed >= today - timedelta(days=30):
+        raise ValueError("recent baseline must precede the 30-day boundary")
+    result = {}
+    for rel in WEEKLY_PATHS:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", f"{base}:{rel}"],
+            capture_output=True, check=False,
+        )
+        result[rel] = (
+            {s.sha256 for s in parse_sections(proc.stdout.decode("utf-8"))}
+            if proc.returncode == 0 else set()
+        )
+    return result
+
+
+def command_weekly(args: argparse.Namespace) -> int:
+    """Dry-run first. Move only exact reviewed history, never infer live status."""
+    from datetime import date
+
+    root = Path(args.root).resolve()
+    config = load_config(Path(args.config))
+    allow = [re.compile(p) for p in config.get("infra_allow_patterns", [])]
+    today = date.fromisoformat(args.as_of) if args.as_of else date.today()
+    reviewed = json.loads(read_text(Path(args.reviewed))) if args.reviewed else {}
+    if args.apply and (not args.reviewed or not args.open_items or not args.recent_base):
+        print("FOUT: apply requires reviewed hashes, current open items and pre-cutoff Git base")
+        return 1
+    baseline = recent_baseline(root, args.recent_base, today) if args.recent_base else None
+    if baseline is None:
+        print("Dry-run age/count only; recent Git edits still need baseline comparison.")
+    open_items = (
+        {int(item["number"]) for item in json.loads(read_text(Path(args.open_items)))}
+        if args.open_items else set()
+    )
+    foreign = list(config.get("foreign_ref_prefixes", []))
+    plans = []
+    for rel in WEEKLY_PATHS:
+        path = root / rel
+        if not path.is_file():
+            continue
+        original = path.read_bytes()
+        text = original.decode("utf-8")
+        if args.apply and b"\r\n" in original:
+            raise ValueError(f"{rel}: refresh LF checkout before applying")
+        # Git uses LF; on a CRLF working copy do not silently normalize history.
+        sections = parse_sections(text)
+        if "".join(s.text for s in sections).encode() != original:
+            raise ValueError("section parser did not preserve source")
+        candidates = weekly_candidates(sections, today)
+        if baseline is not None:
+            candidates = [s for s in candidates if s.sha256 in baseline[rel]]
+        selected = [
+            s for s in candidates
+            if s.sha256 in reviewed.get(rel, [])
+            and not infra_counts(s.text, allow)
+        ]
+        dest = root / backup_path(rel)
+        raw = dest.read_bytes() if dest.exists() else BACKUP_HEADER.encode()
+        backup_records(raw)
+        kept = "".join(s.text for s in sections if s not in selected)
+        before = local_issue_refs(text, foreign) & open_items
+        after = local_issue_refs(kept, foreign) & open_items
+        if before - after:
+            print(f"{rel}: HOLD, open references would disappear: {len(before - after)}")
+            selected = []
+            kept = text
+        print(f"{rel}: {len(candidates)} age/count candidates; {len(selected)} reviewed")
+        if args.apply and selected:
+            updated = backup_append(raw, [s.text.encode() for s in selected])
+            records = backup_records(updated)
+            if not updated.startswith(raw) or any(
+                not any(s.text.encode() in p for p in records) for s in selected
+            ):
+                raise ValueError("lossless backup verification failed")
+            plans.append((path, original, kept.encode(), dest, raw, updated))
+    if args.apply:
+        # Validate all inputs before any write. Git commit is the publication boundary.
+        for path, original, _, dest, raw, _ in plans:
+            if path.read_bytes() != original or (
+                dest.read_bytes() if dest.exists() else BACKUP_HEADER.encode()
+            ) != raw:
+                raise ValueError("concurrent change; retry on fresh base")
+        for path, _, kept, dest, _, updated in plans:
+            dest.write_bytes(updated)
+            path.write_bytes(kept)
+    return 0
+
+
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="repository-root (standaard: .)")
@@ -899,6 +1142,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON-lijst [{number, title}] van open issues/PR's (export uit GitHub)",
     )
     split.set_defaults(func=command_split)
+
+    weekly = sub.add_parser("weekly", help="30-day/30-entry fixed-backup review")
+    weekly.add_argument("--as-of", help="ISO date (default: today)")
+    weekly.add_argument("--recent-base", help="proven Git ancestor before the 30-day cutoff")
+    weekly.add_argument("--reviewed", help="JSON mapping active path to reviewed section SHA256s")
+    weekly.add_argument("--open-items", help="current JSON open issue/PR inventory")
+    weekly.add_argument("--apply", action="store_true", help="apply exact reviewed history; default dry-run")
+    weekly.set_defaults(func=command_weekly)
 
     pre = sub.add_parser("precommit", help="CI-light: lokale controle met SHA-gebonden bewijs")
     pre.add_argument("--base", help="controleer HEAD t.o.v. deze revisie i.p.v. de staged index")

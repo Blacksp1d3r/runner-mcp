@@ -1,0 +1,11 @@
+# Byte-exact doc-memory records; stable LF checkout on Windows and Linux.
+/roadmap/ROADMAP.md text eol=lf
+/roadmap/ROADMAP_BACKUP.md text eol=lf
+/handover/CURRENT_STATE.md text eol=lf
+/handover/CURRENT_STATE_BACKUP.md text eol=lf
+/handover/SESSION_HANDOFF.md text eol=lf
+/handover/SESSION_HANDOFF_BACKUP.md text eol=lf
+/roadmap/DEPENDENCIES.md text eol=lf
+/roadmap/DEPENDENCIES_BACKUP.md text eol=lf
+/handover/AGENT_EXCHANGE.md text eol=lf
+/handover/AGENT_EXCHANGE_BACKUP.md text eol=lf

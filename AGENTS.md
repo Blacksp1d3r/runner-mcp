@@ -201,6 +201,30 @@ Archieven (`*.archive-JJJJ-MM.md`) **niet** standaard lezen; zoek gericht op num
 
 ## 5. Werkwijze en schrijfregels voor het projectgeheugen
 
+**Eigenaarsbesluit 2026-12-13 ? wekelijkse 30/30-archivering.**
+Gebruik per ROADMAP, CURRENT_STATE, SESSION_HANDOFF, DEPENDENCIES en
+AGENT_EXCHANGE precies een permanent naastgelegen *_BACKUP.md. Geen
+nieuwe periodieke archieven. Behoud elke vermelding van de laatste 30
+dagen en minstens de 30 recentste gedateerde wijzigingen, inclusief
+gelijke grensdatums. Behoud ongedateerde gegevens, open werk, actuele
+blokkades, voorwaarden, eigenaarsbesluiten, veiligheidsregels,
+afhankelijkheden en geldende rollback ongeacht ouderdom.
+Werk de actuele sectie bij en registreer elke materiele wijziging
+als gedateerde wijzigingsvermelding (datum van de werkelijke wijziging,
+niet de oorspronkelijke aanmaakdatum). Bij in-place wijzigingen:
+DOC_MEMORY_UPDATED: YYYY-MM-DD. Verplaats alleen aantoonbaar historische
+secties na inhoudelijke controle en exacte SHA256-review. Gebruik
+doc_memory.py weekly (dry-run); apply vereist beoordeelde hashes en de
+actuele inventaris van open issues/PR's en --recent-base: aantoonbare\nGit-voorouder van voor de 30-dagengrens. Oude kopdatum met recente\nGit-bewerking blijft actief. Controleer ook wijzigingen
+sinds het vorige GitHub-controlepunt en actualiseer de relevante
+secties. Back-ups zijn append-only, nooit standaard inladen, alleen
+gericht zoeken. Geen wijziging nodig: geen commit. Bestaande
+vertrouwelijkheid, attributie, test-, CI- en bevoegdheidsregels
+blijven gelden. Bestaande maandarchieven zijn alleen-lezen legacy;
+maak geen nieuwe aan. De integrale originele snapshot is de Git-ref\narchive/roadmap-2026-12-13; vertrouwelijke oudere secties worden niet\nopnieuw in Git-back-ups gepubliceerd. Deze regel vervangt oudere\narchiveringsregels.
+
+
+
 - **Vervangt de oudere regel om telkens nieuwe checkpoints toe te voegen:** `CURRENT_STATE.md` =
   wat nu waar is (de sectie van de lane bijwerken, geen dagboek). `SESSION_HANDOFF.md` = alleen de
   recentste overdracht. `ROADMAP.md` = open en lopend werk.

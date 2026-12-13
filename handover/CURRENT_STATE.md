@@ -1,3 +1,13 @@
+> Permanent historisch geheugen: CURRENT_STATE_BACKUP.md; alleen gericht raadplegen.
+
+## 2026-12-13 - F30 P0 actueel controlepunt (GitHub-bewijs)
+
+- #341 / AF428: connected Runner-MCP remains 0.1.232 according to the original handoff; separately qualified FIRST-A wheel 0.1.241 pinned to 5a0bbf7a2784b60cd6acaee377d709c3bfb85169. No staged candidate activation.
+- Combined Fabric #2721 HEAD dc9371f35816da62a7fb031a6776bb9814eeb1c9 is exact-head source CI green, not merged/released/loaded. #2726 private lifecycle adapter integrated once. Old qualification and Agent Bus selectors differ; a single previous revision cannot prove OLD/OLD.
+- Six-method original NativeOwner and lawful surviving non-target process, same epoch/lock and original pre-FIRST-A admission are not physically attested. Scoped negative source check is not proof no private actor exists. Old Agent Bus source cannot enforce newer claimhold. FIRST_A_OPERATION=NOT_ISSUED; F30_GO=NO.
+- AF585 AIfordable #1141 latest exact head 45048ff8b552d07356fe85dbfc1f640d7ff817de verify FAILURE; SQL live owner/namespace/independent custody not attested. A7 root actor d925 remains frozen, no ARM/offline OLD/OLD proof.
+- Evidence: [#341](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7669602147), [F30](https://github.com/Blacksp1d3r/Runner-Fabric/issues/924#issuecomment-7669587899), [F35](https://github.com/Blacksp1d3r/Runner-Fabric/issues/1400#issuecomment-7669609467), [AF585](https://github.com/Blacksp1d3r/AIfordable/issues/585#issuecomment-7669672120).
+
 ## 2026-12-03 — IIT #431 fysieke SSD-proef AANVAARD, cold-boot expliciet UITGESTELD
 
 **Werkelijk fysiek bewezen op de afzonderlijke SSD:** de bestaande Runner-Fabric-mirrormotor synchroniseerde exact één AIfordable-bron (1/1); de bare Git-spiegel doorstond `git fsck` en 1.755 referenties. Een echte Git-bundle is in een afzonderlijke tijdelijke locatie teruggezet met identieke refs en Git-integriteit. Foutinjectie behield de laatst geldige spiegel en een normale retry slaagde. De bundle op dezelfde SSD is **geen** onafhankelijk I4-herstelmedium. F34 blijft stopgezet. [Oorspronkelijk fysieke bewijs](https://github.com/Blacksp1d3r/runner-mcp/issues/431#issuecomment-7359299280).

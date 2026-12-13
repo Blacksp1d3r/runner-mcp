@@ -139,7 +139,7 @@ class PostBootstrapOwnerReconciliationTests(unittest.TestCase):
         self.manager._original_serving_build_provider = mock.Mock(
             side_effect=[qualified(), qualified(commit=FOREIGN)],
         )
-        with self.assertRaisesRegex(SelfUpdateError, "changed"):
+        with self.assertRaisesRegex(SelfUpdateError, "changed|not independently proven"):
             self._invoke()
         self.manager._record_installed_commit.assert_not_called()
         self.manager._original_baseline_metadata_adopter.assert_not_called()

@@ -519,11 +519,11 @@ class SelfUpdatePackageInstaller:
         effect is performed by this bounded staging method.
         """
         if (
-            type(wheel) is not Path
+            not isinstance(wheel, Path)
             or not wheel.is_absolute()
             or type(owner_digest) is not str
             or _SHA256_RE.fullmatch(owner_digest) is None
-            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,180}\\.whl", wheel.name)
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,180}\.whl", wheel.name)
             or not hasattr(os, "O_NOFOLLOW")
         ):
             raise PackageInstallError("Original serving baseline wheel invalid")

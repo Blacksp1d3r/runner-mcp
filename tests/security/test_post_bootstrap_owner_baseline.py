@@ -184,9 +184,8 @@ class PinnedOwnerCandidateTests(unittest.TestCase):
 
     def test_wrong_job_or_target_denied(self) -> None:
         for job, commit in (("a" * 32, NEXT), (JOB, BASE)):
-            with self.subTest(job=job, commit=commit):
-                with self.assertRaises(SelfUpdateError):
-                    self.manager._current_original_target_approval(job, commit)
+            with self.subTest(job=job, commit=commit), self.assertRaises(SelfUpdateError):
+                self.manager._current_original_target_approval(job, commit)
 
     def test_missing_owner_denied_before_source_effect(self) -> None:
         self.manager._original_target_approval_reader = None
@@ -270,10 +269,10 @@ class OriginalPrivateRegistrarTests(unittest.TestCase):
         manager.reconcile_original_serving_baseline.assert_not_called()
 
     def test_missing_independent_build_provider_denied(self) -> None:
-        with self.assertRaisesRegex(ValueError, "incomplete"):
+        with self.assertRaisesRegex(TypeError, "incomplete"):
             _register_original_owner_baseline_reconciler(
                 registrar=lambda _cb: True,
-                manager=types.SimpleNamespace(reconcile_original_serving_baseline=lambda: {}),
+                manager=types.SimpleNamespace(reconcile_original_serving_baseline=dict),
                 build_provider=None,
             )
 

@@ -493,7 +493,7 @@ def _register_original_owner_baseline_reconciler(
     if registrar is None:
         return
     if not callable(registrar) or not callable(build_provider):
-        raise ValueError("Original baseline owner registration incomplete")
+        raise TypeError("Original baseline owner registration incomplete")
     if registrar(manager.reconcile_original_serving_baseline) is not True:
         raise ValueError("Original baseline owner registration unconfirmed")
 

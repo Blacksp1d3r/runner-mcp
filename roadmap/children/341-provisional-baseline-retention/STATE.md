@@ -1,3 +1,14 @@
+<!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
+## 2026-12-13 — #341/AF428 POST-BOOTSTRAP-0: active .241, PRIVATE corrective source .245 DRAFT
+
+- **Uitgangsbewijs:** F30 #924 BOOTSTRAP-0 eigenaar-attestatie PASS: originele serving Runner-MCP 0.1.241, echt F10-resultaat + normale duurzame requester-ACK en vijf gezonde kernservices. Niet opnieuw installeren; eerdere .232/OLD bron is NIET automatisch het huidige rollbackdoel.
+- **Onafhankelijke SOURCE-implementatie:** [PR #1156](https://github.com/Blacksp1d3r/runner-mcp/pull/1156) (pakketversie .245 bron only, nieuw gestapeld op bestaande #1150 .243 → #1151 .244, geen wijziging aan die branches). Hergebruik bestaande `ActiveBuildOwnerInputs`, `OriginalOwnerServePort/main_from_original_owner`, `OriginalOwnerActivationAdapter`, `SelfUpdateManager`, `SystemdUserBackend`. Alleen eigenaar-geattesteerde geladen current wheel/source mag source staging en self-update baseline reconciliëren. Twee metadatafiles uitsluitend met de bestaande A7-crashherstelbare paar-adoptie #1151; geen nieuwe writer. Current originele wheel in bestaande private baseline job staging, extra pre-install serving+staged-wheel driftcheck.
+- **Gekwalificeerde kandidaat blijft afzonderlijk .242** `c799dc63afe2a5a662d1b5fbbf2b1547b3e960e6`; bronfix .245 is GEEN nieuwe eerste updatekandidaat. Exact owner-goedgekeurde origin/main ancestor-selectie werkt alleen via werkelijk originele `OriginalTargetApproval(job,target,wheel,RECORD,epoch)`; gewone `main_tip` blijft.
+- **Bronbewijs voorafgaande head:** 6.308 pytest PASS, Python-compile/Ruff/catalogus/version gate en attribution PASS op source-integratie `9473ed76`; *nieuwe eindhead na extra preinstall guard en deze documentatie moet opnieuw CI-kwalificatie krijgen*. Geen live install, F35-epoch, A7 ARM, SQL-COMMIT, systemd-restart of automatische opvolgupdate bewezen. CI-label != fysieke werking.
+- **Afhankelijkheden:** F30 bestaande PR #2729 native actuator en origineel beheerde release/per-service NEW rollback; F35 huidige originele NativeOwner+nieuwe .242 issuer (PR #2730) en writer exclusion; AF585 dezelfde SQL-owner; A7 echt oude preimage/kustody/COMMITTED en offline rollback. #341 original owner private launcher/metadata callbacks pas gebruiken bij authentieke providers. [Laatste #341 checkpoint](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7677365178).
+
+---
+
 ## 2026-12-06 — #341 neemt #866 over: oorspronkelijke systemd bevestigt, cron-actoren gescheiden, eerste update blijft HOLD
 
 

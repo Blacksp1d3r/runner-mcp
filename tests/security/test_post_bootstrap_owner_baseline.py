@@ -279,6 +279,49 @@ class ExactOriginalWheelStagingTests(unittest.TestCase):
             )
 
 
+class CurrentBaselinePreinstallGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        manager = object.__new__(SelfUpdateManager)
+        manager._require_authenticated_candidate_admission = True
+        manager._active_revision_provider = lambda: BASE
+        manager._original_serving_build_provider = lambda: qualified()
+        manager._package_installer = types.SimpleNamespace(
+            staged_wheel_sha256=lambda **_kw: WHEEL,
+        )
+        self.manager = manager
+
+    def _check(self, *, commit: str = BASE, digest: str = WHEEL) -> None:
+        with mock.patch("runner_mcp.self_update.version", return_value="0.1.241"):
+            self.manager._revalidate_original_staged_baseline(
+                job_id=JOB, baseline_commit=commit,
+                baseline_wheel_sha256=digest,
+            )
+
+    def test_exact_current_serving_and_staged_wheel_pass(self) -> None:
+        self._check()
+
+    def test_original_current_serving_generation_changed_denied(self) -> None:
+        self.manager._original_serving_build_provider = lambda: qualified(commit=FOREIGN)
+        with self.assertRaises(SelfUpdateError):
+            self._check()
+
+    def test_baseline_stage_digest_changed_denied(self) -> None:
+        self.manager._package_installer.staged_wheel_sha256 = lambda **_kw: "0" * 64
+        with self.assertRaisesRegex(SelfUpdateError, "changed"):
+            self._check()
+
+    def test_wrong_original_baseline_commit_denied(self) -> None:
+        with self.assertRaisesRegex(SelfUpdateError, "changed"):
+            self._check(commit=FOREIGN)
+
+    def test_absent_baseline_recovery_never_passes_strict_owner(self) -> None:
+        with self.assertRaisesRegex(SelfUpdateError, "unqualified"):
+            self.manager._revalidate_original_staged_baseline(
+                job_id=JOB, baseline_commit=None,
+                baseline_wheel_sha256=None,
+            )
+
+
 class OriginalPrivateRegistrarTests(unittest.TestCase):
     def test_registers_without_invoking_private_baseline_or_issuer(self) -> None:
         calls: list[object] = []

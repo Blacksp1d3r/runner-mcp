@@ -949,6 +949,37 @@ class SelfUpdateManager:
             # Preserve the historical main-tip rule for all non-owner paths.
             self.source.sync_project_main_tip(SELF_PROJECT, target_commit)
 
+    def _revalidate_original_staged_baseline(
+        self, *, job_id: str, baseline_commit: str | None,
+        baseline_wheel_sha256: str | None,
+    ) -> None:
+        """Check CURRENT owner generation and held recovery bytes before pip.
+
+        The original F35/A7 owner still supplies the independent continuous
+        native authorization; this is only an additional fail-closed local
+        source/wheel pin, not a second issuer or an owner lease.
+        """
+        if not self._require_authenticated_candidate_admission:
+            return
+        if (
+            type(job_id) is not str
+            or SELF_UPDATE_JOB_ID_RE.fullmatch(job_id) is None
+            or type(baseline_commit) is not str
+            or _COMMIT_RE.fullmatch(baseline_commit) is None
+            or type(baseline_wheel_sha256) is not str
+            or re.fullmatch(r"[a-f0-9]{64}", baseline_wheel_sha256) is None
+        ):
+            raise SelfUpdateError("Original pre-install recovery baseline unqualified")
+        current = self._original_serving_baseline()
+        if (
+            current.source_revision != baseline_commit
+            or current.artifact_digest != baseline_wheel_sha256
+            or self._package_installer.staged_wheel_sha256(
+                job_id=job_id, label="baseline",
+            ) != baseline_wheel_sha256
+        ):
+            raise SelfUpdateError("Original pre-install serving baseline changed")
+
     def bootstrap_baseline(self, expected_commit: str) -> dict[str, Any]:
         if not _COMMIT_RE.fullmatch(expected_commit):
             raise SelfUpdateError(
@@ -1949,6 +1980,13 @@ class SelfUpdateManager:
                     failure_category = "restart_supervisor_unavailable"
                     raise SelfUpdateError(
                         "Runner MCP restart supervisor unavailable before installation"
+                    )
+                if self._require_authenticated_candidate_admission:
+                    failure_category = "original_baseline_changed"
+                    self._revalidate_original_staged_baseline(
+                        job_id=job_id,
+                        baseline_commit=baseline_commit,
+                        baseline_wheel_sha256=baseline_wheel_sha256,
                     )
                 try:
                     self._package_installer.begin_transaction(

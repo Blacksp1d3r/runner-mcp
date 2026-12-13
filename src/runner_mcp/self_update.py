@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .active_build_provenance import QualifiedActiveBuild
 from .config import ProjectConfig, ProjectRegistry
 from .operational_safety import ActionClass, OperatorSafetyGuard
 from .self_update_candidate_admission import (
@@ -414,6 +415,7 @@ class SelfUpdateManager:
         require_authenticated_candidate_admission: bool = False,
         original_target_approval_reader: Callable[[], OriginalTargetApproval] | None = None,
         original_a7_committed_reader: Callable[[], OriginalCommittedActivation] | None = None,
+        original_serving_build_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
     ) -> None:
         root = config_dir.expanduser()
         if root.exists() and root.is_symlink():
@@ -524,6 +526,11 @@ class SelfUpdateManager:
         self._require_authenticated_candidate_admission = require_authenticated_candidate_admission
         self._original_target_approval_reader = original_target_approval_reader
         self._original_a7_committed_reader = original_a7_committed_reader
+        if original_serving_build_provider is not None and not callable(
+            original_serving_build_provider
+        ):
+            raise SelfUpdateError("Original serving build provider invalid")
+        self._original_serving_build_provider = original_serving_build_provider
         self._lock = threading.RLock()
         self._jobs: dict[str, SelfUpdateJob] = {}
         self._load_existing_jobs()
@@ -674,6 +681,143 @@ class SelfUpdateManager:
         if config.environment == "production":
             raise SelfUpdateError("Runner MCP self-update is disabled for production projects")
         return config
+
+    def _original_serving_baseline(self) -> QualifiedActiveBuild:
+        """Only the independently qualified *current* loaded wheel is a baseline.
+
+        The trusted source comes through the already existing private
+        ActiveBuildOwnerInputs port. A package version, Git checkout, historical
+        self-update state or bootstrap F10 ACK is not sufficient.
+        """
+        provider = self._original_serving_build_provider
+        if provider is None or self._active_revision_provider is None:
+            raise SelfUpdateError("Original serving baseline owner unavailable")
+        try:
+            observed = provider()
+            installed_version = version("aifordable-runner-mcp")
+        except (OSError, RuntimeError, TypeError, ValueError, LookupError) as exc:
+            raise SelfUpdateError("Original serving baseline owner unavailable") from exc
+        if (
+            type(observed) is not QualifiedActiveBuild
+            or _COMMIT_RE.fullmatch(observed.source_revision) is None
+            or re.fullmatch(r"[a-f0-9]{64}", observed.artifact_digest) is None
+            or observed.build_version != installed_version
+            or self._active_runtime_revision() != observed.source_revision
+        ):
+            raise SelfUpdateError("Original serving wheel/source not independently proven")
+        return observed
+
+    def reconcile_original_serving_baseline(self) -> dict[str, str]:
+        """Private ORIGINAL-owner callback after the manually attended bootstrap.
+
+        Synchronize only the canonical *staging checkout*, not the live venv or
+        any service, to an independently VERIFIED loaded release. This method
+        cannot issue a FIRST-A/F35 epoch, select a target, authorize a restart
+        or replace the per-service recovery generations held by F30/A7.
+        No public MCP or ordinary console entry point exposes this operation.
+        """
+        if self.tests is None:
+            raise SelfUpdateError("Original source reconciliation requires source custody")
+        config = self._project_config()
+        with self._lock, self.tests.project_source_guard(SELF_PROJECT):
+            if (
+                self._pending_install_transaction() is not None
+                or restart_pending_count(self.config_dir)
+                or self._package_installer.commit_finalization_pending()
+                or any(
+                    job.state not in _TERMINAL_SELF_UPDATE_STATES
+                    for job in self._jobs.values()
+                )
+            ):
+                raise SelfUpdateError("Original baseline reconciliation has pending work")
+            original = self._original_serving_baseline()
+            saved_commit = self._installed_commit()
+            if saved_commit is not None and saved_commit != original.source_revision:
+                raise SelfUpdateError("Original baseline conflicts with recorded update state")
+            root = config.root.resolve(strict=True)
+            before = clean_head(root)
+            if before["commit"] != original.source_revision:
+                # The already-running .241 is a separately installed venv. The
+                # test checkout can still be old; ONLY the authenticated
+                # installed release, never historical OLD, selects its baseline.
+                # This existing synchronizer validates canonical origin/main
+                # ancestry and the current clean worktree before checkout.
+                self.source.sync_project_main_commit(SELF_PROJECT, original.source_revision)
+            if clean_head(root)["commit"] != original.source_revision:
+                raise SelfUpdateError("Original baseline source checkout not reconciled")
+            if (
+                _source_package_version(root) != original.build_version
+                or self._original_serving_baseline() != original
+            ):
+                raise SelfUpdateError("Original serving baseline changed during reconciliation")
+            contract = _compatibility_contract(root)
+            saved_contract = self._compatibility_record()
+            if saved_contract is not None and saved_contract != contract:
+                raise SelfUpdateError("Original baseline compatibility record conflict")
+            if saved_contract is None:
+                self._write_compatibility_record(contract)
+            # Never stamp a new installation date: only now has the original
+            # serving release been independently reconciled into metadata.
+            if saved_commit is None:
+                self._record_installed_commit(
+                    original.source_revision,
+                    owner_baseline_wheel_sha256=original.artifact_digest,
+                )
+            return {
+                "state": "original_serving_baseline_reconciled",
+                "commit": original.source_revision,
+                "wheel_sha256": original.artifact_digest,
+            }
+
+    def _current_original_target_approval(
+        self, job_id: str, target_commit: str,
+        *, prior: OriginalTargetApproval | None = None,
+    ) -> OriginalTargetApproval | None:
+        """Re-read the SAME authenticated owner approval before every source sync."""
+        if not self._require_authenticated_candidate_admission:
+            return None
+        reader = self._original_target_approval_reader
+        if reader is None:
+            raise SelfUpdateError("Original target candidate owner unavailable")
+        try:
+            approved = reader()
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise SelfUpdateError("Original target candidate owner unavailable") from exc
+        if (
+            type(approved) is not OriginalTargetApproval
+            or approved.job_id != job_id
+            or approved.target_commit != target_commit
+            or re.fullmatch(r"[a-f0-9]{64}", approved.wheel_sha256) is None
+            or re.fullmatch(r"[a-f0-9]{64}", approved.record_sha256) is None
+            or type(approved.owner_epoch) is not str
+            or not 1 <= len(approved.owner_epoch) <= 128
+            or any(
+                not (ch.isascii() and (ch.isalnum() or ch in "-_."))
+                for ch in approved.owner_epoch
+            )
+            or (prior is not None and approved != prior)
+        ):
+            raise SelfUpdateError("Original target candidate approval mismatch")
+        return approved
+
+    def _sync_original_approved_source(
+        self, job_id: str, target_commit: str,
+        *, approval: OriginalTargetApproval | None,
+    ) -> None:
+        if self._require_authenticated_candidate_admission:
+            if approval is None:
+                raise SelfUpdateError("Original pinned candidate approval unavailable")
+            self._current_original_target_approval(
+                job_id, target_commit, prior=approval,
+            )
+            # ONLY under the genuine owner-approved job/target/wheel/epoch.
+            # The existing synchronizer still checks origin/main ancestry.
+            # This allows a previously qualified pinned source even after
+            # unrelated documentation-only main commits.
+            self.source.sync_project_main_commit(SELF_PROJECT, target_commit)
+        else:
+            # Preserve the historical main-tip rule for all non-owner paths.
+            self.source.sync_project_main_tip(SELF_PROJECT, target_commit)
 
     def bootstrap_baseline(self, expected_commit: str) -> dict[str, Any]:
         if not _COMMIT_RE.fullmatch(expected_commit):
@@ -1119,15 +1263,23 @@ class SelfUpdateManager:
         except PackageInstallError:
             pass
 
-    def _record_installed_commit(self, commit: str) -> None:
+    def _record_installed_commit(
+        self, commit: str, *, owner_baseline_wheel_sha256: str | None = None,
+    ) -> None:
         path = self._state_path()
         if path.exists() and path.is_symlink():
             raise SelfUpdateError("Self-update state is unsafe")
         temporary = path.with_suffix(".tmp")
-        payload = {
-            "commit": commit,
-            "installed_at": _iso(_utc_now()),
-        }
+        if owner_baseline_wheel_sha256 is not None and re.fullmatch(
+            r"[a-f0-9]{64}", owner_baseline_wheel_sha256
+        ) is None:
+            raise SelfUpdateError("Original baseline wheel digest invalid")
+        payload = {"commit": commit}
+        if owner_baseline_wheel_sha256 is None:
+            payload["installed_at"] = _iso(_utc_now())
+        else:
+            payload["reconciled_at"] = _iso(_utc_now())
+            payload["original_owner_wheel_sha256"] = owner_baseline_wheel_sha256
         try:
             with temporary.open("w", encoding="utf-8") as handle:
                 handle.write(
@@ -1473,6 +1625,9 @@ class SelfUpdateManager:
         target_seal = ExitStack()
         sealed_target = None
         try:
+            original_approval = self._current_original_target_approval(
+                job_id, job.commit,
+            )
             if self.tests is None:
                 raise SelfUpdateError("Runner MCP test runner is unavailable")
 
@@ -1498,7 +1653,9 @@ class SelfUpdateManager:
                     current_step="noop" if baseline_commit == job.commit else "sync",
                 )
                 if baseline_commit == job.commit:
-                    self.source.sync_project_main_tip(SELF_PROJECT, job.commit)
+                    self._sync_original_approved_source(
+                        job_id, job.commit, approval=original_approval,
+                    )
                     verified = clean_head(root)
                     if verified["commit"] != job.commit:
                         raise SelfUpdateError("Self-update no-op verification failed")
@@ -1539,7 +1696,9 @@ class SelfUpdateManager:
                     current_step="sync",
                 )
                 target_source_sync_attempted = source_restore_commit != job.commit
-                self.source.sync_project_main_tip(SELF_PROJECT, job.commit)
+                self._sync_original_approved_source(
+                    job_id, job.commit, approval=original_approval,
+                )
                 source_state = clean_head(root)
                 if source_state["commit"] != job.commit:
                     raise SelfUpdateError("Self-update source changed before validation")
@@ -1606,7 +1765,9 @@ class SelfUpdateManager:
                 # the first install transaction. Missing/changed remote evidence
                 # fails closed, without staging a new updater or installing.
                 try:
-                    self.source.sync_project_main_tip(SELF_PROJECT, job.commit)
+                    self._sync_original_approved_source(
+                        job_id, job.commit, approval=original_approval,
+                    )
                     if clean_head(root)["commit"] != job.commit:
                         raise SelfUpdateError(
                             "Self-update source changed during final release admission"
@@ -1620,7 +1781,9 @@ class SelfUpdateManager:
                     try:
                         if self._original_target_approval_reader is None:
                             raise TargetAdmissionError("Original target owner absent")
-                        approval = self._original_target_approval_reader()
+                        approval = self._current_original_target_approval(
+                            job_id, job.commit, prior=original_approval,
+                        )
                         sealed_target = target_seal.enter_context(
                             sealed_target_wheel(
                                 target_wheel, job_id=job_id, target_commit=job.commit,

@@ -551,6 +551,7 @@ def build_mcp(
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
     self_update_retain_installed_provenance: bool = False,
     active_build_provenance_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
+    original_serving_wheel_path: Path | None = None,
     serving_epoch: ServingInstanceEpoch | None = None,
     tunnel_expected: bool = False,
     tunnel_readiness_provider: Callable[[], TunnelReadinessEvidence] | None = None,
@@ -727,6 +728,7 @@ def build_mcp(
         original_target_approval_reader=self_update_target_owner_reader,
         original_a7_committed_reader=self_update_committed_owner_reader,
         original_serving_build_provider=active_build_provenance_provider,
+        original_serving_wheel_path=original_serving_wheel_path,
     )
     _register_original_owner_baseline_reconciler(
         registrar=self_update_owner_baseline_registrar,
@@ -4473,6 +4475,10 @@ def create_app(
             type(active_build_owner) is ActiveBuildOwnerInputs
         ),
         active_build_provenance_provider=qualified_active_build,
+        original_serving_wheel_path=(
+            active_build_owner.wheel
+            if type(active_build_owner) is ActiveBuildOwnerInputs else None
+        ),
         serving_epoch=serving_epoch,
         tunnel_expected=tunnel_expected,
         tunnel_readiness_provider=tunnel_readiness_provider,

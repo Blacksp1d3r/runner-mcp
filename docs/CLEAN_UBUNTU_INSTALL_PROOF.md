@@ -132,3 +132,20 @@ publiek getagd als `v0.1.88`, en de gegenereerde testwheel is nooit
 aangetoond byte-identiek aan de verbonden `0.1.88` of aan root-gekwalificeerde
 A7-installatiebytes. Geen live update, releasepromotie, originele rollback,
 cron→systemd-cutover of nieuwe autorisatie volgt uit CI.
+
+## #341 — strikt opeenvolgende conceptreleases (6 december 2026)
+
+De bestaande disposable proef in `scripts/qualify_manual_distribution_roundtrip_ci.sh`
+weigert terecht een kandidaat die niet precies de volgende patchversie van
+de PR-basis bevat. Daarom is de bronmatige 0.1.244-metadata-adoptie in
+[PR #1151](https://github.com/Blacksp1d3r/runner-mcp/pull/1151) afhankelijk
+van de nog niet gemergede metadata-schrijfreparatie 0.1.243 in
+[PR #1150](https://github.com/Blacksp1d3r/runner-mcp/pull/1150).
+
+De oorspronkelijke automatische F30-campagne behoudt ongewijzigd de vastgelegde
+0.1.242-`main`-commit. De keten 0.1.243→0.1.244 in disposable CI bewijst
+**geen** productieve activatie, A7-recovery of F30-GO; bronmerges blijven
+uitgesteld tot de exacte B-campagne voltooid is of F30 de basis formeel
+herkwalificeert. Een PR-basisherkoppeling alleen triggert niet noodzakelijk
+de `pull_request`-workflow; deze wijziging laat de bestaande installatietest
+voor de nieuwe correcte basis opnieuw lopen.

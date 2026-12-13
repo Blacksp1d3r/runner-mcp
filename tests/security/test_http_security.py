@@ -86,5 +86,6 @@ def test_mcp_requires_authentication(tmp_path: Path) -> None:
 
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
+    assert health.headers["cache-control"] == "no-store"
     assert "x-request-id" in health.headers
     assert denied.status_code == 401

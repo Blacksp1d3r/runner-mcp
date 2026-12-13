@@ -92,6 +92,8 @@ def _wait_healthy(proc: subprocess.Popen[bytes], port: int, expected: str) -> st
                 body = json.load(response)
                 reported = response.headers.get("X-Runner-MCP-Loaded-Version")
                 instance_id = response.headers.get("X-Runner-MCP-Instance-ID")
+                if expected == "0.1.246" and response.headers.get("Cache-Control") != "no-store":
+                    raise RuntimeError("0.1.246 loaded health response lacks no-store")
                 if (
                     response.status != 200
                     or body != {"status": "ok"}

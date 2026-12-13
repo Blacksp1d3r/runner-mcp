@@ -317,3 +317,187 @@ def test_split_keeps_undated_owner_rule_even_with_archive_pattern(tmp_path: Path
     assert _split(root, cfg, "--archive-undated", "Eigenaarsregel") == 0
     assert rule.strip() in path.read_text(encoding="utf-8")
     assert not list((root / "handover").glob("CURRENT_STATE.archive-undated.md"))
+
+
+def test_weekly_retention_keeps_recent_boundary_undated_and_owner():
+    from datetime import date, timedelta
+
+    today = date(2026, 12, 13)
+    text = "".join(
+        f"## {today - timedelta(days=i)} - change {i}\n\nWork.\n\n"
+        for i in range(60, -1, -1)
+    )
+    text += (
+        "## 2026-01-01 - owner decision\n\nRetain.\n\n"
+        "## Unknown date\n\nRetain.\n"
+    )
+    sections = dm.parse_sections(text)
+    moved = dm.weekly_candidates(sections, today)
+    assert len(moved) == 30
+    assert all(dm.weekly_date(s) < today - timedelta(days=30) for s in moved)
+    assert all("owner decision" not in s.heading for s in moved)
+    assert all(s.date for s in moved)
+    assert not dm.weekly_candidates(dm.parse_sections(
+        "## 2020-01-01 - one\n\nx\n"
+    ), today)
+
+
+def test_weekly_retention_preserves_at_least_thirty_and_date_ties():
+    from datetime import date, timedelta
+
+    today = date(2026, 12, 13)
+    text = "".join(
+        f"## {today - timedelta(days=90+i)} - change {i}\n\nWork.\n\n"
+        for i in range(40)
+    )
+    sections = dm.parse_sections(text)
+    assert len(dm.weekly_candidates(sections, today)) == 10
+    text += "## 2026-08-16 - recent edit\nDOC_MEMORY_UPDATED: 2026-12-10\n"
+    assert all("recent edit" not in s.heading
+               for s in dm.weekly_candidates(dm.parse_sections(text), today))
+    # Equal dates at the 30th position are conservatively retained.
+    same = "".join(f"## 2026-01-01 - item {i}\n\nx\n\n" for i in range(50))
+    assert not dm.weekly_candidates(dm.parse_sections(same), today)
+
+
+def test_fixed_backup_exact_append_dedupe_and_tamper():
+    original = "## old\n\nText with accent: \u00e9.\n\n".encode()
+    initial = dm.backup_append(dm.BACKUP_HEADER.encode(), [original])
+    assert dm.backup_records(initial) == [original]
+    assert dm.backup_append(initial, [original, b"Text with accent"]) == initial
+    updated = dm.backup_append(initial, [b"new\n\n"])
+    assert updated.startswith(initial)
+    assert dm.backup_records(updated) == [original, b"new\n\n"]
+    try:
+        dm.backup_records(updated.replace(b"new", b"bad"))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("corruption accepted")
+
+
+def test_weekly_apply_exact_review_open_refs_and_noop(tmp_path):
+    from datetime import date, timedelta
+
+    rel = "handover/CURRENT_STATE.md"
+    path = tmp_path / rel
+    path.parent.mkdir()
+    original = "".join(
+        f"## {date(2026, 9, 1) + timedelta(days=i)} - item {i}\n\n"
+        + ("Open #777.\n\n" if i == 0 else "Historical.\n\n")
+        for i in range(40)
+    ).encode()
+    path.write_bytes(original)
+    import os
+    import subprocess
+
+    def git(*args, env=None):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True,
+            check=True, env=env,
+        ).stdout
+
+    git("init")
+    git("config", "user.name", "Doc memory test")
+    git("config", "user.email", "test@example.invalid")
+    git("add", ".")
+    env = dict(os.environ, GIT_AUTHOR_DATE="2026-10-01T12:00:00Z",
+               GIT_COMMITTER_DATE="2026-10-01T12:00:00Z")
+    git("commit", "-m", "pre-cutoff source", env=env)
+    cfg = tmp_path / "budget.json"
+    cfg.write_text(json.dumps({"infra_allow_patterns": []}), encoding="utf-8")
+    review = tmp_path / "review.json"
+    candidates = dm.weekly_candidates(dm.parse_sections(original.decode()), date(2026, 12, 13))
+    assert len(candidates) == 10
+    review.write_text(json.dumps({rel: [s.sha256 for s in candidates]}), encoding="utf-8")
+    items = tmp_path / "open.json"
+    items.write_text('[{"number":777}]', encoding="utf-8")
+    common = ["--root", str(tmp_path), "--config", str(cfg), "weekly",
+              "--as-of", "2026-12-13", "--recent-base", "HEAD", "--reviewed", str(review),
+              "--open-items", str(items)]
+    dest = tmp_path / dm.backup_path(rel)
+    assert dm.main(common) == 0
+    assert path.read_bytes() == original and not dest.exists()
+    assert dm.main(common + ["--apply"]) == 0
+    assert path.read_bytes() == original and not dest.exists()
+    items.write_text("[]", encoding="utf-8")
+    assert dm.main(common + ["--apply"]) == 0
+    stored = dest.read_bytes()
+    assert dm.backup_records(stored) == [s.text.encode() for s in candidates]
+    assert path.read_bytes() == "".join(
+        s.text for s in dm.parse_sections(original.decode()) if s not in candidates
+    ).encode()
+    assert dm.main(common + ["--apply"]) == 0
+    assert dest.read_bytes() == stored
+
+
+def test_fixed_backup_ci_detects_modified_record(tmp_path):
+    rel = "roadmap/ROADMAP.md"
+    dest = tmp_path / dm.backup_path(rel)
+    dest.parent.mkdir()
+    raw = dm.backup_append(dm.BACKUP_HEADER.encode(), [b"original\n"])
+    dest.write_bytes(raw)
+    assert not dm.check_fixed_backups(tmp_path)
+    dest.write_bytes(raw.replace(b"original", b"modified"))
+    assert dm.check_fixed_backups(tmp_path)
+
+
+def test_fixed_backup_valid_replacement_is_not_append_only(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    git("init")
+    git("config", "user.name", "Doc memory test")
+    git("config", "user.email", "test@example.invalid")
+    path = tmp_path / dm.backup_path("roadmap/ROADMAP.md")
+    path.parent.mkdir()
+    raw = dm.backup_append(dm.BACKUP_HEADER.encode(), [b"old\n"])
+    path.write_bytes(raw)
+    git("add", ".")
+    git("commit", "-m", "original backup")
+    path.write_bytes(dm.backup_append(raw, [b"new\n"]))
+    assert not dm.check_fixed_backups(tmp_path, "HEAD")
+    path.write_bytes(dm.backup_append(dm.BACKUP_HEADER.encode(), [b"replacement\n"]))
+    assert dm.check_fixed_backups(tmp_path, "HEAD")
+    path.unlink()
+    assert dm.check_fixed_backups(tmp_path, "HEAD")
+
+
+def test_weekly_git_baseline_keeps_recent_edit(tmp_path):
+    import os
+    import subprocess
+    from datetime import date, timedelta
+
+    def git(*args, env=None):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True,
+            check=True, env=env,
+        ).stdout
+
+    rel = "handover/CURRENT_STATE.md"
+    path = tmp_path / rel
+    path.parent.mkdir()
+    original = "".join(
+        f"## {date(2026, 8, 1) + timedelta(days=i)} - item {i}\\n\\nOld.\\n\\n"
+        for i in range(40)
+    ).replace("\\n", "\n")
+    path.write_text(original, encoding="utf-8", newline="\n")
+    git("init")
+    git("config", "user.name", "Doc memory test")
+    git("config", "user.email", "test@example.invalid")
+    git("add", ".")
+    env = dict(os.environ, GIT_AUTHOR_DATE="2026-10-01T12:00:00Z",
+               GIT_COMMITTER_DATE="2026-10-01T12:00:00Z")
+    git("commit", "-m", "old snapshot", env=env)
+    changed = original.replace("Old.", "Recently edited.", 1)
+    path.write_text(changed, encoding="utf-8", newline="\n")
+    prior = dm.recent_baseline(tmp_path, "HEAD", date(2026, 12, 13))
+    sections = dm.parse_sections(changed)
+    candidates = dm.weekly_candidates(sections, date(2026, 12, 13))
+    assert len(candidates) == 10
+    assert candidates[0].sha256 not in prior[rel]
+    assert all(s.sha256 in prior[rel] for s in candidates[1:])

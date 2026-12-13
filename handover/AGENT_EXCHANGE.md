@@ -1,3 +1,11 @@
+> Permanent historisch geheugen: AGENT_EXCHANGE_BACKUP.md; alleen gericht raadplegen.
+
+## 2026-12-13 - F30 P0 actueel controlepunt (GitHub-bewijs)
+
+- AF428/#341 owns existing lifecycle execution preparation, F30 central release/hold, F35 actual native owner, AF585 original SQL lifecycle, A7 independent root recovery. No new operational claim or owner authority is granted here.
+- Use only shared original F35 owner/epoch, no duplicate mechanism. #2726 already source integrated. AF585 #1141 latest CI failure does not invalidate older source proof but blocks current-head acceptance.
+- [#341 owner handoff](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7669590800), [F30 dual provenance](https://github.com/Blacksp1d3r/Runner-Fabric/issues/924#issuecomment-7669587899), [A7](https://github.com/Blacksp1d3r/Runner-Fabric/issues/943#issuecomment-7669476256).
+
 ## 2026-11-21 — #866 M6 final-primary bronclaim vrijgegeven
 
 - **DONE / claim released:** [PR #1051](https://github.com/Blacksp1d3r/runner-mcp/pull/1051), source-only v0.1.191, merged `4ebf0dae5addc1850633e285dcb7b20d9f7213f8` na alle zeven officiële checks. Scope: aparte niet-uitvoerende laatste primaire server-preview met bestaande serviceflock en rollback-SHA. De bronbranch is niet langer geclaimd. Latere afgebakende hardening [#1053](https://github.com/Blacksp1d3r/runner-mcp/pull/1053) is eveneens MERGED als v0.1.192 `cb8845caf4c5409f62cce67dbcca7d8f5e047e05` na alle zeven officiële CI-checks; de tijdelijke laatste-primary-conflictclaim is vrijgegeven.

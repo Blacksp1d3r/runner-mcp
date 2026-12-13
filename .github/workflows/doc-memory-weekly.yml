@@ -1,0 +1,30 @@
+name: Weekly doc-memory retention check
+
+on:
+  schedule:
+    - cron: '17 7 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-doc-memory-readonly
+  cancel-in-progress: false
+
+jobs:
+  retention-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify fixed backups and identify age/count candidates
+        shell: bash
+        run: |
+          python3 tools/doc_memory/doc_memory.py check --github
+          python3 tools/doc_memory/doc_memory.py weekly
+      - name: Review gate
+        run: echo "Read-only. Existing authorized agents must reconcile current facts and review exact section hashes before weekly --apply and normal CI."

@@ -1,3 +1,3 @@
 """Runner MCP package."""
 
-__version__ = "0.1.242"
+__version__ = "0.1.243"

@@ -547,7 +547,7 @@ def build_mcp(
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
     self_update_owner_metadata_adopter: (
-        Callable[[str, str, dict[str, Any]], bool] | None
+        Callable[[str, str, dict[str, object]], bool] | None
     ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
@@ -4385,7 +4385,7 @@ def create_app(
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
     self_update_owner_metadata_adopter: (
-        Callable[[str, str, dict[str, Any]], bool] | None
+        Callable[[str, str, dict[str, object]], bool] | None
     ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,

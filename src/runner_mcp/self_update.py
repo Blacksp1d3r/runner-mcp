@@ -417,6 +417,9 @@ class SelfUpdateManager:
         original_a7_committed_reader: Callable[[], OriginalCommittedActivation] | None = None,
         original_serving_build_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
         original_serving_wheel_path: Path | None = None,
+        original_baseline_metadata_adopter: (
+            Callable[[str, str, dict[str, Any]], bool] | None
+        ) = None,
     ) -> None:
         root = config_dir.expanduser()
         if root.exists() and root.is_symlink():
@@ -538,6 +541,11 @@ class SelfUpdateManager:
         ):
             raise SelfUpdateError("Original serving wheel path invalid")
         self._original_serving_wheel_path = original_serving_wheel_path
+        if original_baseline_metadata_adopter is not None and not callable(
+            original_baseline_metadata_adopter
+        ):
+            raise SelfUpdateError("Original A7 metadata owner port invalid")
+        self._original_baseline_metadata_adopter = original_baseline_metadata_adopter
         self._lock = threading.RLock()
         self._jobs: dict[str, SelfUpdateJob] = {}
         self._load_existing_jobs()
@@ -741,8 +749,14 @@ class SelfUpdateManager:
                 raise SelfUpdateError("Original baseline reconciliation has pending work")
             original = self._original_serving_baseline()
             saved_commit = self._installed_commit()
-            if saved_commit is not None and saved_commit != original.source_revision:
-                raise SelfUpdateError("Original baseline conflicts with recorded update state")
+            if (
+                saved_commit != original.source_revision
+                and self._original_baseline_metadata_adopter is None
+            ):
+                # A differing or absent state file cannot be stamped by this
+                # observer: PR #1151 already defines the original A7-guarded,
+                # crash-recoverable paired metadata transition.
+                raise SelfUpdateError("Original A7 paired metadata owner unavailable")
             root = config.root.resolve(strict=True)
             before = clean_head(root)
             if before["commit"] != original.source_revision:
@@ -761,17 +775,31 @@ class SelfUpdateManager:
                 raise SelfUpdateError("Original serving baseline changed during reconciliation")
             contract = _compatibility_contract(root)
             saved_contract = self._compatibility_record()
-            if saved_contract is not None and saved_contract != contract:
-                raise SelfUpdateError("Original baseline compatibility record conflict")
-            if saved_contract is None:
-                self._write_compatibility_record(contract)
-            # Never stamp a new installation date: only now has the original
-            # serving release been independently reconciled into metadata.
-            if saved_commit is None:
-                self._record_installed_commit(
-                    original.source_revision,
-                    owner_baseline_wheel_sha256=original.artifact_digest,
-                )
+            if saved_commit != original.source_revision or saved_contract != contract:
+                adopter = self._original_baseline_metadata_adopter
+                if adopter is None:
+                    raise SelfUpdateError("Original A7 paired metadata owner unavailable")
+                # The ORIGINAL owner must call the ALREADY-EXISTING A7-protected
+                # adopt_original_metadata_pair (#1151), with its own immutable
+                # prior-state/preimage pins, durable intent and crash recovery.
+                # This module NEVER writes either metadata file itself.
+                if self._original_serving_baseline() != original:
+                    raise SelfUpdateError("Original serving baseline changed")
+                try:
+                    accepted = adopter(
+                        original.source_revision, original.artifact_digest, contract,
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                    raise SelfUpdateError("Original A7 paired metadata custody failed") from exc
+                if accepted is not True:
+                    raise SelfUpdateError("Original A7 paired metadata custody denied")
+                if (
+                    self._installed_commit() != original.source_revision
+                    or self._compatibility_record() != contract
+                ):
+                    raise SelfUpdateError("Original A7 paired metadata readback mismatch")
+            if self._original_serving_baseline() != original:
+                raise SelfUpdateError("Original serving baseline changed")
             return {
                 "state": "original_serving_baseline_reconciled",
                 "commit": original.source_revision,
@@ -1274,23 +1302,15 @@ class SelfUpdateManager:
         except PackageInstallError:
             pass
 
-    def _record_installed_commit(
-        self, commit: str, *, owner_baseline_wheel_sha256: str | None = None,
-    ) -> None:
+    def _record_installed_commit(self, commit: str) -> None:
         path = self._state_path()
         if path.exists() and path.is_symlink():
             raise SelfUpdateError("Self-update state is unsafe")
         temporary = path.with_suffix(".tmp")
-        if owner_baseline_wheel_sha256 is not None and re.fullmatch(
-            r"[a-f0-9]{64}", owner_baseline_wheel_sha256
-        ) is None:
-            raise SelfUpdateError("Original baseline wheel digest invalid")
-        payload = {"commit": commit}
-        if owner_baseline_wheel_sha256 is None:
-            payload["installed_at"] = _iso(_utc_now())
-        else:
-            payload["reconciled_at"] = _iso(_utc_now())
-            payload["original_owner_wheel_sha256"] = owner_baseline_wheel_sha256
+        payload = {
+            "commit": commit,
+            "installed_at": _iso(_utc_now()),
+        }
         try:
             with temporary.open("w", encoding="utf-8") as handle:
                 handle.write(

@@ -66,6 +66,8 @@ def _health(port: int) -> tuple[str, str] | None:
                 raise RuntimeError("non-healthy systemd server")
             version = r.headers.get("X-Runner-MCP-Loaded-Version")
             instance = r.headers.get("X-Runner-MCP-Instance-ID")
+            if version == "0.1.246" and r.headers.get("Cache-Control") != "no-store":
+                raise RuntimeError("0.1.246 health response lacks no-store")
             if not version or not instance or not re.fullmatch(r"[0-9a-f]{32}", instance):
                 raise RuntimeError("missing loaded generation headers")
             return version, instance

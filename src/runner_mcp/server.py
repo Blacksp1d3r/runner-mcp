@@ -4366,7 +4366,9 @@ async def runner_mcp_interface_schema_digest(mcp: MCPServer) -> str:
 
 
 async def health(_: Request) -> JSONResponse:
-    return JSONResponse({"status": "ok"})
+    # A cached pre-cutover health result must not masquerade as proof that
+    # the newly loaded service generation answered this request.
+    return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
 
 def create_app(

@@ -84,3 +84,13 @@ jobs:
           EXPECTED_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh --historical-088
+
+      # Gerichte originele BOOTSTRAP-0 bron .241 -> nieuwe .245 zonder .244 bridge.
+      # Uitsluitend geisoleerde source-wheelproef, geen originele wheel of A7-go.
+      - name: Prove direct 0.1.241 to 0.1.245 systemd upgrade rollback and reinstallation
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          EXPECTED_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh --direct-241

@@ -507,6 +507,87 @@ class SelfUpdatePackageInstaller:
             raise PackageInstallError("Runner MCP wheel staging produced unsafe output")
         return resolved
 
+    def stage_original_installed_baseline(
+        self, *, wheel: Path, owner_digest: str, job_id: str,
+    ) -> Path:
+        """Copy the existing ORIGINAL-owner verified wheel, never rebuild OLD.
+
+        The qualified active-build owner has already authenticated wheel,
+        installed RECORD, loaded imports and the actual serving generation.
+        Recheck the same original inode and SHA before/after copying to the
+        existing job-scoped private wheel custody. No pip or native service
+        effect is performed by this bounded staging method.
+        """
+        if (
+            not isinstance(wheel, Path)
+            or not wheel.is_absolute()
+            or type(owner_digest) is not str
+            or _SHA256_RE.fullmatch(owner_digest) is None
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,180}\.whl", wheel.name)
+            or not hasattr(os, "O_NOFOLLOW")
+        ):
+            raise PackageInstallError("Original serving baseline wheel invalid")
+        try:
+            original = wheel.lstat()
+            if (
+                not stat.S_ISREG(original.st_mode)
+                or original.st_nlink != 1
+                or original.st_uid not in (0, os.geteuid())
+                or original.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                or not 0 < original.st_size <= 128 * 1024 * 1024
+            ):
+                raise PackageInstallError("Original serving baseline wheel unsafe")
+            flags = os.O_RDONLY | os.O_NOFOLLOW
+            if hasattr(os, "O_CLOEXEC"):
+                flags |= os.O_CLOEXEC
+            with os.fdopen(os.open(wheel, flags), "rb") as source:
+                opened = os.fstat(source.fileno())
+                generation = (
+                    original.st_dev, original.st_ino, original.st_mode,
+                    original.st_uid, original.st_nlink, original.st_size,
+                    original.st_mtime_ns, original.st_ctime_ns,
+                )
+                def identity(info: os.stat_result) -> tuple[int, ...]:
+                    return (
+                        info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                        info.st_nlink, info.st_size, info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    )
+                if identity(opened) != generation:
+                    raise PackageInstallError("Original serving baseline wheel changed")
+                if hashlib.file_digest(source, "sha256").hexdigest() != owner_digest:
+                    raise PackageInstallError("Original serving baseline digest mismatch")
+                source.seek(0)
+                job_root = self._job_root(job_id)
+                if job_root.is_symlink():
+                    raise PackageInstallError("Original baseline job storage unsafe")
+                job_root.mkdir(mode=0o700, parents=False, exist_ok=True)
+                os.chmod(job_root, 0o700)
+                destination_dir = job_root / "baseline"
+                destination_dir.mkdir(mode=0o700)
+                target = destination_dir / wheel.name
+                write_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                if hasattr(os, "O_CLOEXEC"):
+                    write_flags |= os.O_CLOEXEC
+                with os.fdopen(os.open(target, write_flags, 0o600), "wb") as saved:
+                    while True:
+                        block = source.read(1024 * 1024)
+                        if not block:
+                            break
+                        saved.write(block)
+                    saved.flush()
+                    os.fsync(saved.fileno())
+                if (
+                    identity(os.fstat(source.fileno())) != generation
+                    or identity(wheel.lstat()) != generation
+                    or self.staged_wheel_sha256(job_id=job_id, label="baseline")
+                    != owner_digest
+                ):
+                    raise PackageInstallError("Original baseline staging changed")
+                return self.staged_wheel(job_id=job_id, label="baseline")
+        except OSError as exc:
+            raise PackageInstallError("Original baseline wheel custody unavailable") from exc
+
     def staged_wheel(self, *, job_id: str, label: str) -> Path:
         if label not in _WHEEL_LABELS:
             raise PackageInstallError("Invalid self-update wheel stage")

@@ -1,3 +1,10 @@
+<!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
+## 2026-12-13 — #341 post-bootstrap actuele werkelijkheid versus private sourcefix
+
+**BOOTSTRAP-0 BEWEZEN** via F30: Runner-MCP .241 werkelijk serving + echte F10-durable ACK, vijf nieuwe services actief. **Gewone automatische opvolgupdate NOT_ISSUED/NOT_TESTED**, connected process .241 `self_update_ready=false`, bron/wheel owner+F35/A7 readers niet zelfstandig onafhankelijk gebonden. Nieuwe [DRAFT #1156](https://github.com/Blacksp1d3r/runner-mcp/pull/1156) is **SOURCE ONLY 0.1.245** gestapeld op #1150/#1151 met huidige geladen wheel-gekoppelde baseline, A7 originele twee-metadata-adoptie, oorspronkelijke private owner ports en strict 0.1.242 pin; geen productie-execute/pip/systemd/SQL of herinstallatie. Eerste pinned target blijft .242 c799dc63, niet .245. Pre-BOOTSTRAP OLD is geen automatisch volgend rollbackdoel. [#341 bewijs](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7677365178). F30 originele release, F35 NativeOwner/epoch, A7 recovery en AF585 SQL zijn afzonderlijke nog OPEN live-gates.
+
+---
+
 <!-- BOOTSTRAP_0_OWNER_DECISION_2026_12_13_AF428 -->
 ## 2026-12-13 — #341 / AF428 — actuele beslisstatus PAUSED_FOR_BOOTSTRAP_0
 

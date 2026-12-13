@@ -1,3 +1,10 @@
+<!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
+## 2026-12-13 — #341 automatische opvolgupdate na BOOTSTRAP-0: opnieuw ACTIEF
+
+F30 #924 heeft handmatige BOOTSTRAP-0 bewezen voltooid; oorspronkelijke Runner-MCP **0.1.241** is geladen en F10 durable ACK bewezen. #341 is NIET meer PAUSED, maar de automatische opvolgupdate is **NIET UITGEVOERD**. Eerste gekwalificeerde kandidaat blijft **0.1.242** `c799dc63...`; geen nieuwe .241-installatie of impliciete historische .232 OLD-rollback. Alleen onafhankelijke broncorrecties [DRAFT #1156](https://github.com/Blacksp1d3r/runner-mcp/pull/1156) .245 na #1150/#1151: eigenaar-geattesteerde source/wheel-baseline, bestaande A7 metadata-paaradoptie, huidige wheel als herstelbasis, strikte private pinned candidate en preinstall generatie-revalidatie. F30/F35/AF585/A7 bezitten de onafhankelijke echte original owner/issuer/rollback/service/SQL-effecten. Bronwerk ≠ live GO. Detailstatus [bestaand #341 kind-STATE](children/341-provisional-baseline-retention/STATE.md) en [issue #341](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7677365178).
+
+---
+
 <!-- BOOTSTRAP_0_OWNER_DECISION_2026_12_13_AF428 -->
 ## 2026-12-13 — #341 / AF428: PAUSED_FOR_BOOTSTRAP_0 (eigenaarsbesluit)
 

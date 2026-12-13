@@ -179,6 +179,17 @@ class OriginalOwnerServePort:
     activation_scheduler: Callable[[str, str], object]
     finalization_registrar: Callable[[Callable[[], dict[str, str]]], bool]
     active_build_owner: ActiveBuildOwnerInputs
+    # The SAME authenticated owner can register its already-existing
+    # post-bootstrap source/wheel reconciliation callback. Never called by
+    # the ordinary CLI, and never an issuer or native GO by itself.
+    baseline_reconciliation_registrar: (
+        Callable[[Callable[[], dict[str, str]]], bool] | None
+    ) = None
+    # Delegates metadata effects to the already-existing A7 original
+    # paired adoption (#1151), NEVER to local individual JSON writers.
+    baseline_metadata_adopter: (
+        Callable[[str, str, dict[str, object]], bool] | None
+    ) = None
 
 
 def _qualified_owner_serve_port(
@@ -195,6 +206,14 @@ def _qualified_owner_serve_port(
         or not callable(owner_port.finalization_registrar)
         or type(owner_port.active_build_owner) is not ActiveBuildOwnerInputs
         or not callable(owner_port.active_build_owner.independent_owner_verifier)
+        or (
+            owner_port.baseline_reconciliation_registrar is not None
+            and not callable(owner_port.baseline_reconciliation_registrar)
+        )
+        or (
+            owner_port.baseline_metadata_adopter is not None
+            and not callable(owner_port.baseline_metadata_adopter)
+        )
     ):
         raise OnboardingError("Original authenticated self-update owner port unavailable")
     return owner_port
@@ -2163,6 +2182,13 @@ def cmd_serve(
         self_update_owner_finalization_registrar=(
             owner_port.finalization_registrar if owner_port is not None else None
         ),
+        self_update_owner_baseline_registrar=(
+            owner_port.baseline_reconciliation_registrar
+            if owner_port is not None else None
+        ),
+        self_update_owner_metadata_adopter=(
+            owner_port.baseline_metadata_adopter if owner_port is not None else None
+        ),
         active_build_owner=(
             owner_port.active_build_owner if owner_port is not None else None
         ),
@@ -3127,9 +3153,9 @@ def main_from_original_owner(
 ) -> int:
     """Private, in-process serve entry for the authenticated original owner.
 
-    The owner itself must independently construct and authenticate all five
-    existing callbacks, original same-unit .232 restoration and exact
-    serving-generation evidence. This entry does not discover an owner via
+    The owner itself must independently construct and authenticate the
+    existing callbacks, each CURRENT post-bootstrap service generation and
+    its original wheel/serving identity (not historical .232 OLD slots). This entry does not discover an owner via
     environment/CLI/files, create a principal, grant installer authority or
     make a new service. The ordinary published console entrypoint remains
     main and must never call this function without a trusted owner.

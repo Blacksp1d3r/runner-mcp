@@ -1,3 +1,10 @@
+<!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
+## 2026-12-13 — #341 AF428 hervat, geen live automatische update (overdracht)
+
+Pauze opgeheven na F30 eigenaar-bewezen BOOTSTRAP-0 (origineel serving .241 + echte F10 duurzame ACK). Niet opnieuw installeren. [#341 DRAFT PR #1156](https://github.com/Blacksp1d3r/runner-mcp/pull/1156) biedt private source .245, gestapeld op bestaande #1150/.243 en #1151/.244: owner-gekwalificeerde .241 live-bron/wheel als metadata-/rollbackbaseline, enkel de bestaande A7 crashherstelbare twee-bestanden-adoptie, afgeschermde original owner serve-port callbacks, exact origineel goedgekeurde .242-commitselectie ondanks docs-only `main`, extra actuele wheel/generatiecheck vlak vóór installatie. Deze source is niet geladen en .245 is NIET eerstvolgende automatische target; kandidaat blijft pinned .242 c799dc63. Vorige CI op `9473ed76`: 6.308 pytest PASS plus Ruff en attribution; laatste source/docs head opnieuw kwalificeren. **Volgende #341-actie:** uitsluitend binnen originele F30 beheerde release, F35 echte doorlopende NativeOwner, AF585 SQL owner en A7 originele recovery/COMMITTED dezelfde authentieke private port activeren, dan .241→.242 echte installatie/health/rollback bewijzen. Geen Desktop Commander, tweede engine, oude baseline-kwalificaties of fictieve issuer. Details: [issuecheckpoint](https://github.com/Blacksp1d3r/runner-mcp/issues/341#issuecomment-7677365178).
+
+---
+
 <!-- BOOTSTRAP_0_OWNER_DECISION_2026_12_13_AF428 -->
 ## 2026-12-13 — #341 / AF428 — overdracht: PAUSED_FOR_BOOTSTRAP_0
 

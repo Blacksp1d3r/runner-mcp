@@ -478,6 +478,26 @@ def harden_mcp_argument_validation() -> None:
     )
 
 
+def _register_original_owner_baseline_reconciler(
+    *,
+    registrar: Callable[[Callable[[], dict[str, str]]], bool] | None,
+    manager: SelfUpdateManager,
+    build_provider: Callable[[], QualifiedActiveBuild | None] | None,
+) -> None:
+    """Register ONLY a private, independently attested baseline callback.
+
+    Registration is not baseline proof and does not invoke reconciliation at
+    startup. The independent serving-generation witness and live owner must
+    be available when that owner later invokes the callback. No MCP endpoint.
+    """
+    if registrar is None:
+        return
+    if not callable(registrar) or not callable(build_provider):
+        raise ValueError("Original baseline owner registration incomplete")
+    if registrar(manager.reconcile_original_serving_baseline) is not True:
+        raise ValueError("Original baseline owner registration unconfirmed")
+
+
 def _register_original_owner_finalizer(
     *,
     registrar: Callable[[Callable[[], dict[str, str]]], bool] | None,
@@ -521,6 +541,9 @@ def build_mcp(
     self_update_target_owner_reader: Callable[[], OriginalTargetApproval] | None = None,
     self_update_committed_owner_reader: Callable[[], OriginalCommittedActivation] | None = None,
     self_update_owner_finalization_registrar: (
+        Callable[[Callable[[], dict[str, str]]], bool] | None
+    ) = None,
+    self_update_owner_baseline_registrar: (
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
     server_bind_host: str | None = None,
@@ -703,6 +726,12 @@ def build_mcp(
         require_authenticated_candidate_admission=True,
         original_target_approval_reader=self_update_target_owner_reader,
         original_a7_committed_reader=self_update_committed_owner_reader,
+        original_serving_build_provider=active_build_provenance_provider,
+    )
+    _register_original_owner_baseline_reconciler(
+        registrar=self_update_owner_baseline_registrar,
+        manager=self_update_manager,
+        build_provider=active_build_provenance_provider,
     )
     _register_original_owner_finalizer(
         registrar=self_update_owner_finalization_registrar,
@@ -4346,6 +4375,9 @@ def create_app(
     self_update_owner_finalization_registrar: (
         Callable[[Callable[[], dict[str, str]]], bool] | None
     ) = None,
+    self_update_owner_baseline_registrar: (
+        Callable[[Callable[[], dict[str, str]]], bool] | None
+    ) = None,
     server_bind_host: str | None = None,
     server_bind_port: int | None = None,
     tunnel_expected: bool = False,
@@ -4433,6 +4465,7 @@ def create_app(
         self_update_owner_finalization_registrar=(
             self_update_owner_finalization_registrar
         ),
+        self_update_owner_baseline_registrar=self_update_owner_baseline_registrar,
         server_bind_host=server_bind_host,
         server_bind_port=server_bind_port,
         build_identity_provider=current_build_identity,

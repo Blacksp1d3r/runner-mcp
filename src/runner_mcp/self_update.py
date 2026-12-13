@@ -416,6 +416,7 @@ class SelfUpdateManager:
         original_target_approval_reader: Callable[[], OriginalTargetApproval] | None = None,
         original_a7_committed_reader: Callable[[], OriginalCommittedActivation] | None = None,
         original_serving_build_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
+        original_serving_wheel_path: Path | None = None,
     ) -> None:
         root = config_dir.expanduser()
         if root.exists() and root.is_symlink():
@@ -531,6 +532,12 @@ class SelfUpdateManager:
         ):
             raise SelfUpdateError("Original serving build provider invalid")
         self._original_serving_build_provider = original_serving_build_provider
+        if original_serving_wheel_path is not None and (
+            not isinstance(original_serving_wheel_path, Path)
+            or not original_serving_wheel_path.is_absolute()
+        ):
+            raise SelfUpdateError("Original serving wheel path invalid")
+        self._original_serving_wheel_path = original_serving_wheel_path
         self._lock = threading.RLock()
         self._jobs: dict[str, SelfUpdateJob] = {}
         self._load_existing_jobs()
@@ -699,7 +706,9 @@ class SelfUpdateManager:
             raise SelfUpdateError("Original serving baseline owner unavailable") from exc
         if (
             type(observed) is not QualifiedActiveBuild
+            or type(observed.source_revision) is not str
             or _COMMIT_RE.fullmatch(observed.source_revision) is None
+            or type(observed.artifact_digest) is not str
             or re.fullmatch(r"[a-f0-9]{64}", observed.artifact_digest) is None
             or observed.build_version != installed_version
             or self._active_runtime_revision() != observed.source_revision
@@ -787,7 +796,9 @@ class SelfUpdateManager:
             type(approved) is not OriginalTargetApproval
             or approved.job_id != job_id
             or approved.target_commit != target_commit
+            or type(approved.wheel_sha256) is not str
             or re.fullmatch(r"[a-f0-9]{64}", approved.wheel_sha256) is None
+            or type(approved.record_sha256) is not str
             or re.fullmatch(r"[a-f0-9]{64}", approved.record_sha256) is None
             or type(approved.owner_epoch) is not str
             or not 1 <= len(approved.owner_epoch) <= 128
@@ -1677,11 +1688,28 @@ class SelfUpdateManager:
                         current_step="stage-baseline",
                     )
                     try:
-                        baseline_wheel = self._package_installer.build_wheel(
-                            source_root=root,
-                            job_id=job_id,
-                            label="baseline",
-                        )
+                        if self._require_authenticated_candidate_admission:
+                            current = self._original_serving_baseline()
+                            if (
+                                current.source_revision != baseline_commit
+                                or self._original_serving_wheel_path is None
+                            ):
+                                raise PackageInstallError(
+                                    "Original current rollback generation unavailable"
+                                )
+                            baseline_wheel = (
+                                self._package_installer.stage_original_installed_baseline(
+                                    wheel=self._original_serving_wheel_path,
+                                    owner_digest=current.artifact_digest,
+                                    job_id=job_id,
+                                )
+                            )
+                        else:
+                            baseline_wheel = self._package_installer.build_wheel(
+                                source_root=root,
+                                job_id=job_id,
+                                label="baseline",
+                            )
                     except PackageInstallError as exc:
                         raise SelfUpdateError(
                             "Self-update recovery wheel could not be staged"

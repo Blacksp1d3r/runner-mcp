@@ -200,3 +200,83 @@ def test_pending_manager_job_blocks_duplicate_native_rollback(tmp_path, monkeypa
             cfg, confirm_old=lambda _: True,
         )
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("active", "sub", "control", "main", "unit", "expected"),
+    [
+        ("activating", "start", "28170", "0", starter.STARTER_UNIT, True),
+        ("active", "running", "0", "28170", starter.STARTER_UNIT, True),
+        ("activating", "start", "0", "0", starter.STARTER_UNIT, False),
+        ("activating", "start", "", "0", starter.STARTER_UNIT, False),
+        ("activating", "start-pre", "28170", "0", starter.STARTER_UNIT, False),
+        ("activating", "auto-restart", "28170", "0", starter.STARTER_UNIT, False),
+        ("inactive", "dead", "0", "0", starter.STARTER_UNIT, False),
+        ("active", "exited", "0", "0", starter.STARTER_UNIT, False),
+        ("activating", "start", "28170", "0", "untrusted.service", False),
+    ],
+)
+def test_type_oneshot_activating_start_is_running_only_with_control_pid(
+    monkeypatch, active, sub, control, main, unit, expected,
+):
+    """The target service restart must not invalidate an executing timer job."""
+    from runner_mcp import local_update_starter as local
+    fields = {
+        "Id": unit, "ActiveState": active, "SubState": sub,
+        "ControlPID": control, "MainPID": main,
+    }
+    output = "".join(f"{key}={value}\n" for key, value in fields.items())
+    calls = []
+
+    def observe(argv, **kwargs):
+        calls.append(tuple(argv))
+        assert kwargs["check"] is False
+        return SimpleNamespace(returncode=0, stdout=output)
+
+    monkeypatch.setattr(local.subprocess, "run", observe)
+    assert local.local_starter_oneshot_active() is expected
+    assert len(calls) == 1
+    assert calls[0][-1] == local.STARTER_UNIT
+
+
+def test_reboot_job_readback_does_not_interrupt_live_native_oneshot(
+    tmp_path, monkeypatch,
+):
+    """New server generation reads, but never changes, the timer-owned receipt."""
+    from datetime import UTC, datetime
+    from runner_mcp.self_update import SelfUpdateManager, SelfUpdateJobState
+    from runner_mcp import local_update_starter as local
+
+    operation = "9" * 32
+    jobs_root = tmp_path / "self-update-jobs"
+    jobs_root.mkdir(mode=0o700)
+    job = jobs_root / (operation + ".json")
+    job.write_text(json.dumps({
+        "job_id": operation, "commit": TARGET, "state": "installing",
+        "created_at": datetime.now(UTC).isoformat(),
+        "started_at": datetime.now(UTC).isoformat(),
+        "finished_at": None, "current_step": "locally-approved-install",
+    }))
+    job.chmod(0o600)
+    manager = object.__new__(SelfUpdateManager)
+    manager.jobs_root = jobs_root
+    manager._local_approved_execution = object()
+    manager._jobs = {}
+    manager._pending_install_transaction = lambda: None
+    persistence = []
+    manager._persist_job = lambda entry: persistence.append(entry)
+    monkeypatch.setattr(local, "local_starter_oneshot_active", lambda: True)
+
+    manager._load_existing_jobs()
+    assert manager._jobs[operation].state is SelfUpdateJobState.INSTALLING
+    assert manager._jobs[operation].current_step == "locally-approved-install"
+    assert persistence == []
+    assert json.loads(job.read_text())["state"] == "installing"
+
+    # A *completed* oneshot does not count: normal interrupted recovery
+    # remains possible after a crash where no independent process survives.
+    manager._jobs = {}
+    monkeypatch.setattr(local, "local_starter_oneshot_active", lambda: False)
+    manager._load_existing_jobs()
+    assert manager._jobs[operation].state is SelfUpdateJobState.INTERRUPTED
+    assert len(persistence) == 1

@@ -6,7 +6,8 @@ No new hook system, issuer, fleet GO, or remote updater is created.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, ContextManager, Iterable
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
 from .local_update_approval import LocalReleaseApproval
@@ -42,7 +43,7 @@ def run_coordinated_local_update(
     *, approval: LocalReleaseApproval, risk: MachineRisk,
     hooks: ExistingUpdateHooks, outbox: LocalPulseOutbox,
     pulse: Callable[[str, LocalReleaseApproval], LocalUpdatePulse],
-    hold_new_jobs: Callable[[], ContextManager[object]],
+    hold_new_jobs: Callable[[], AbstractContextManager[object]],
     execute_independent: Callable[[LocalReleaseApproval], bool],
     coordinators: Iterable[Callable[[str, float], CoordinationReply | None]] = (),
     decision_timeout_seconds: float = 30.0,

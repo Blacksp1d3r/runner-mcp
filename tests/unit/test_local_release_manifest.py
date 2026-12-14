@@ -27,6 +27,13 @@ def _fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     python = root / "venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
     python.write_bytes(b"not an executable, only a fixture")
+    # Synthetic target venv distribution metadata is not the currently
+    # executing test runner's distribution; the publisher must read TARGET.
+    dist_info = package.parent / "aifordable_runner_mcp-0.1.245.dist-info"
+    dist_info.mkdir(mode=0o700)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: aifordable-runner-mcp\nVersion: 0.1.245\n"
+    )
     wheel = tmp_path / "aifordable_runner_mcp-0.1.245-py3-none-any.whl"
     row = "runner_mcp/__init__.py"
     raw = package.joinpath("__init__.py").read_bytes()
@@ -57,6 +64,8 @@ def _publish(root: Path, package: Path, wheel: Path):
 
 def test_manifest_publisher_exact_pins_and_no_clobber(tmp_path, monkeypatch):
     root, package, _python, wheel = _fixture(tmp_path, monkeypatch)
+    # Simulate an older process preparing an independently installed target.
+    monkeypatch.setattr(manifest, "version", lambda _: "0.1.246")
     digest = _publish(root, package, wheel)
     raw = (root / "release-manifest.json").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == digest

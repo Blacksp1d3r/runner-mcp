@@ -15,7 +15,7 @@ import stat
 import sys
 import zipfile
 from dataclasses import dataclass
-from importlib.metadata import version
+from importlib.metadata import distributions, version
 from pathlib import Path
 
 from .active_build_provenance import (
@@ -102,6 +102,33 @@ def _installed_release_root(executable: Path, package: Path) -> Path | None:
         return None
 
 
+def _target_installed_version(package: Path) -> str | None:
+    """Read the TARGET venv metadata, never the older installer process version."""
+    try:
+        site = package.parent
+        if (
+            package.name != "runner_mcp" or not package.is_dir()
+            or site.name != "site-packages" or site.is_symlink()
+        ):
+            return None
+        matches = [
+            dist for dist in distributions(path=[str(site)])
+            if str(dist.metadata.get("Name", "")).lower().replace("_", "-")
+            == "aifordable-runner-mcp"
+        ]
+        if len(matches) != 1:
+            return None
+        candidate = matches[0].version
+        if type(candidate) is not str or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", candidate) is None:
+            return None
+        metadata = site / f"aifordable_runner_mcp-{candidate}.dist-info" / "METADATA"
+        if not _safe_regular(metadata) or metadata.stat().st_size > 64 * 1024:
+            return None
+        return candidate
+    except (OSError, RuntimeError, TypeError, ValueError, LookupError, AttributeError):
+        return None
+
+
 def _wheel_record_digest(wheel: Path) -> str | None:
     try:
         if not _safe_regular(wheel) or not 100 <= wheel.stat().st_size <= _MAX_WHEEL:
@@ -164,6 +191,7 @@ def _release_material(
         if (
             data is None or not _safe_release(release_root, data["commit"])
             or data["version"] != expected_version
+            or _target_installed_version(installed_package) != expected_version
         ):
             return None
         wheel_dir = release_root / "wheels"
@@ -299,7 +327,9 @@ def publish_release_manifest(
             wheel, package, expected_wheel_sha256,
         ).get("state") != "offline_installed_record_match":
             raise LocalReleaseManifestError("installed RECORD mismatch")
-        installed_version = version("aifordable-runner-mcp")
+        installed_version = _target_installed_version(installed_package)
+        if installed_version is None:
+            raise LocalReleaseManifestError("target installed version unavailable")
         payload = {
             "schema": SCHEMA, "project": "runner-mcp",
             "commit": source_revision, "version": installed_version,

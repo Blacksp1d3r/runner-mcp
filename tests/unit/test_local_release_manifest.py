@@ -14,7 +14,6 @@ import pytest
 
 from runner_mcp import local_release_manifest as manifest
 
-
 COMMIT = "683b7a5c96d92f29201090baf7eeb6f5908c63f4"
 VERSION = "0.1.245"
 EPOCH = "b" * 32
@@ -143,7 +142,7 @@ def test_local_runtime_proof_requires_prestart_complete_process(tmp_path, monkey
 
 
 def test_unknown_local_release_never_infers_history(tmp_path, monkeypatch):
-    root, package, python, wheel = _fixture(tmp_path, monkeypatch)
+    root, package, python, _wheel = _fixture(tmp_path, monkeypatch)
     assert manifest.observe_local_serving_release(
         loaded_version=VERSION, serving_epoch=EPOCH,
         executable=python, installed_package=package,

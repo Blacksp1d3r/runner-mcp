@@ -187,6 +187,7 @@ from .known_project_catalog import (
 from .known_project_catalog import (
     register_known_project as register_known_project_binding,
 )
+from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
 from .migration_jobs import MigrationJobError, MigrationJobRunner
 from .migration_planning import (
     async_migration_approval_material,
@@ -206,7 +207,6 @@ from .self_update_candidate_admission import OriginalTargetApproval
 from .self_update_install import OriginalCommittedActivation
 from .service_manager import ServiceManager, ServiceManagerError
 from .serving_instance_epoch import ServingInstanceEpoch
-from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
 from .serving_process_readonly import observe_current_process_modules
 from .source_control import SourceControlError, SourceSynchronizer
 from .test_runner import TestRunner, TestRunnerError

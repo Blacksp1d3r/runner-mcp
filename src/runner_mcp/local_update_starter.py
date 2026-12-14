@@ -29,16 +29,16 @@ from .local_release_execution import (
     run_independent_local_update,
 )
 from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
+from .local_update_admission import (
+    clear_recovered_admission_hold,
+    local_update_admission_hold,
+)
 from .local_update_approval import (
     LOCAL_APPROVAL_PATH,
     LocalApprovedUpdateExecution,
     LocalExecutionReadback,
     LocalReleaseApproval,
     read_local_release_approval,
-)
-from .local_update_admission import (
-    clear_recovered_admission_hold,
-    local_update_admission_hold,
 )
 from .local_update_hooks import ExistingUpdateHooks, run_coordinated_local_update
 from .local_update_interrupted_recovery import recover_interrupted_local_cutover

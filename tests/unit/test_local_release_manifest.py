@@ -150,3 +150,6 @@ def test_unknown_local_release_never_infers_history(tmp_path, monkeypatch):
     assert manifest._decode_manifest(b'{"schema":"bad"}') is None
     assert manifest._decode_manifest(b'{"commit":"x","commit":"y"}') is None
     assert manifest._installed_release_root(root / "other" / "bin" / "python", package) is None
+    python.unlink()
+    python.symlink_to(root / "venv" / "bin" / "nonexistent")
+    assert manifest._installed_release_root(python, package) is None

@@ -82,8 +82,7 @@ def _installed_release_root(executable: Path, package: Path) -> Path | None:
     """Bind the interpreter's lexical venv path to this very package import."""
     try:
         if (
-            not executable.is_absolute() or executable.is_symlink() is False
-            and not executable.is_file()
+            not executable.is_absolute() or not executable.is_file()
             or executable.parent.name != "bin"
             or executable.parent.parent.name != "venv"
         ):

@@ -372,6 +372,11 @@ PY_STATUS
     journalctl --user --no-pager --output=cat \
       -u runner-mcp-local-update.service \
       | grep '^B5_CI_' | tail -n 25 || true
+    # CI-only serving generation reports *categorical* systemd and job-load
+    # state; never emit the full server journal or environment.
+    journalctl --user --no-pager --output=cat \
+      -u runner-mcp.service \
+      | grep '^B5_CI_' | tail -n 35 || true
     python - "$receipt" "$cfg" <<'PY_DIAG'
 import json, re, sys
 from pathlib import Path

@@ -2195,6 +2195,12 @@ def cmd_serve(
             "Non-loopback bind requires --allow-public-bind; prefer a TLS reverse proxy"
         )
 
+    local_native_enabled = owner_port is None and local_systemd_starter_ready()
+    if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+        print("B5_CI_SERVER_GATE=" + repr({
+            "original_owner_active": owner_port is not None,
+            "local_native_enabled": local_native_enabled,
+        }), flush=True)
     app = create_app(
         settings=settings,
         registry=registry,
@@ -2225,7 +2231,7 @@ def cmd_serve(
         ),
         server_bind_host=bind_host,
         server_bind_port=args.port,
-        local_update_enabled=(owner_port is None and local_systemd_starter_ready()),
+        local_update_enabled=local_native_enabled,
     )
     uvicorn.run(
         app,

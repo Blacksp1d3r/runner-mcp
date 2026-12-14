@@ -550,6 +550,8 @@ def local_starter_oneshot_active() -> bool:
             capture_output=True, text=True, timeout=5, check=False,
         )
         if job.returncode != 0 or len(job.stdout) > 512:
+            if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+                print("B5_CI_STARTER_OBSERVATION=manager_query_rejected", flush=True)
             return False
         properties: dict[str, str] = {}
         for line in job.stdout.splitlines():
@@ -557,6 +559,23 @@ def local_starter_oneshot_active() -> bool:
             if not eq or not key or key in properties:
                 return False
             properties[key] = value
-        return _running_starter_unit_properties(properties)
+        observed = _running_starter_unit_properties(properties)
+        if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+            state = properties.get("ActiveState")
+            sub = properties.get("SubState")
+            print("B5_CI_STARTER_OBSERVATION=" + repr({
+                "active_state": state if state in {
+                    "activating", "active", "inactive", "failed"
+                } else "other",
+                "sub_state": sub if sub in {
+                    "start", "start-pre", "running", "dead", "exited"
+                } else "other",
+                "control_pid_present": properties.get("ControlPID", "0").isdecimal()
+                and int(properties.get("ControlPID", "0")) > 1,
+                "main_pid_present": properties.get("MainPID", "0").isdecimal()
+                and int(properties.get("MainPID", "0")) > 1,
+                "starter_execution_verified": observed,
+            }), flush=True)
+        return observed
     except (OSError, subprocess.SubprocessError):
         return False

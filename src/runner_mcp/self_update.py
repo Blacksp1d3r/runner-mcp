@@ -785,6 +785,12 @@ class SelfUpdateManager:
                 if getattr(self, "_local_approved_execution", None) is not None:
                     from .local_update_starter import local_starter_oneshot_active
                     live_local = local_starter_oneshot_active()
+                if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+                    print("B5_CI_SERVER_RELOAD=" + repr({
+                        "old_job_state": job.state.value,
+                        "local_binding": self._local_approved_execution is not None,
+                        "independent_starter_observed": live_local,
+                    }), flush=True)
                 if live_local:
                     self._jobs[job_id] = job
                     continue

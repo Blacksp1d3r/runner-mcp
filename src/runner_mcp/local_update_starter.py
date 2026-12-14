@@ -416,6 +416,13 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
                         _target_manifest_digest(prior.parent / grant.target_commit)
                     ),
                 ),
+                read_restored=lambda: current_loaded_service(
+                    config_dir=config_dir,
+                    expected_commit=proof.source_revision,
+                    expected_version=proof.build_version,
+                    expected_manifest=proof.manifest_sha256,
+                    timeout_seconds=30,
+                ),
             )
         done = run_coordinated_local_update(
             approval=granted, risk=risk, hooks=hooks, outbox=outbox,

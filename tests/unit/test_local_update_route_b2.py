@@ -4,17 +4,17 @@ from __future__ import annotations
 import json
 import os
 import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
 from runner_mcp import local_update_approval as admission
 from runner_mcp import local_update_recovery as recovery
 from runner_mcp.local_release_manifest import LocalReleaseProof
-from runner_mcp.self_update import SelfUpdateManager, SelfUpdateError, SelfUpdateJobState
+from runner_mcp.self_update import SelfUpdateError, SelfUpdateJobState, SelfUpdateManager
 
 BASE = "a" * 40
 TARGET = "b" * 40
@@ -22,7 +22,7 @@ WHEEL_BASE = "c" * 64
 WHEEL_TARGET = "d" * 64
 RECORD_BASE = "e" * 64
 RECORD_TARGET = "f" * 64
-NOW = datetime(2026, 12, 14, 17, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 14, 17, tzinfo=UTC)
 PROOF = LocalReleaseProof(
     source_revision=BASE, artifact_digest=WHEEL_BASE,
     record_sha256=RECORD_BASE, build_version="0.1.248",

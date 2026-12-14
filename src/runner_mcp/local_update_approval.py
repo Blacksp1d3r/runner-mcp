@@ -15,7 +15,7 @@ import re
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .local_release_manifest import LocalReleaseProof
@@ -94,7 +94,7 @@ def _decode(raw: bytes, now: datetime) -> LocalReleaseApproval | None:
         expires = doc["expires_at"]
         if not expires.endswith("Z") or len(expires) > 32:
             return None
-        deadline = datetime.fromisoformat(expires[:-1] + "+00:00")
+        deadline = datetime.fromisoformat(expires)
         if (
             deadline.tzinfo is None or now.tzinfo is None
             or not now < deadline <= now + timedelta(days=30)
@@ -178,7 +178,7 @@ def read_local_release_approval(
                 return None
         if not _safe_owner_directory(path.parent):
             return None
-        return _decode(raw, now or datetime.now(timezone.utc))
+        return _decode(raw, now or datetime.now(UTC))
     except (OSError, ValueError, TypeError):
         return None
 

@@ -2248,8 +2248,14 @@ def build_mcp(
     def self_update(commit: str) -> dict:
         """Start a canonical main-only Runner MCP self-update job."""
         try:
-            result = self_update_manager.start(commit)
-        except (SelfUpdateError, OperatorStopActive, SafetyConfigurationError) as exc:
+            if local_approved_update_execution is not None:
+                from .local_update_starter import trigger_existing_local_starter
+            result = (
+                trigger_existing_local_starter(commit)
+                if local_approved_update_execution is not None
+                else self_update_manager.start(commit)
+            )
+        except (SelfUpdateError, OperatorStopActive, SafetyConfigurationError, RuntimeError) as exc:
             audit.append(
                 AuditEvent(
                     current_request_id(),
@@ -4438,6 +4444,7 @@ def create_app(
     host_dispatch_evidence_provider: Callable[[], HostDispatchEvidence] | None = None,
     active_build_owner: ActiveBuildOwnerInputs | None = None,
     local_approved_update_execution: LocalApprovedUpdateExecution | None = None,
+    local_update_enabled: bool = False,
 ) -> Starlette:
     settings = settings or Settings.from_env()
     registry = registry or load_project_registry(settings.projects_config)
@@ -4459,6 +4466,18 @@ def create_app(
             loaded_version=package_version,
             serving_epoch=serving_epoch.value(),
             installed_package=Path(__file__).parent,
+        )
+
+    if local_update_enabled and local_approved_update_execution is None:
+        # Late import avoids Settings/onboarding/serve circular startup.
+        from .local_update_starter import make_local_approved_binding
+
+        def independent_only(_grant, _job_id):
+            raise RuntimeError("local update must run from independent systemd timer")
+        local_approved_update_execution = make_local_approved_binding(
+            settings.projects_config.parent,
+            proof_reader=local_serving_release,
+            execute=independent_only,
         )
 
     def qualified_active_build() -> QualifiedActiveBuild | None:

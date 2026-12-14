@@ -106,6 +106,7 @@ from .fabric_agent_qualification import (
     run_fabric_agent_qualification_process,
 )
 from .fabric_bridge import FabricBridgeClient, FabricBridgeConfig, FabricBridgeError
+from .local_fabric_observer import emit_current_fabric_heartbeat
 from .fabric_live_overview import (
     FabricLiveOverviewError,
     run_fabric_live_overview_process,
@@ -140,6 +141,7 @@ from .retention_preview import RetentionPreviewPlanner
 from .retention_pruning import RetentionPruner
 from .runtime_smoke import run_autostart_runtime_smoke
 from .self_update import SelfUpdateManager, restart_pending_count
+from .local_update_starter import local_systemd_starter_ready, run_local_starter_once
 from .self_update_candidate_admission import OriginalTargetApproval
 from .self_update_install import OriginalCommittedActivation, install_recovery_state
 from .server import create_app
@@ -1605,7 +1607,9 @@ def cmd_autostart(args: argparse.Namespace) -> int:
 def cmd_topology_heartbeat(args: argparse.Namespace) -> int:
     config_dir = _config_dir(args.config_dir)
     if args.topology_heartbeat_action == "once":
-        outcome = run_topology_heartbeat_once(config_dir)
+        outcome = run_topology_heartbeat_once(
+            config_dir, fabric_pulse=emit_current_fabric_heartbeat,
+        )
         payload = outcome.public_dict()
         print(
             f"state={payload['state']} "
@@ -1616,7 +1620,9 @@ def cmd_topology_heartbeat(args: argparse.Namespace) -> int:
     if args.topology_heartbeat_action == "run":
         print("Runner MCP topology heartbeat running.")
         try:
-            run_topology_heartbeat_forever(config_dir)
+            run_topology_heartbeat_forever(
+                config_dir, fabric_pulse=emit_current_fabric_heartbeat,
+            )
         except KeyboardInterrupt:
             print("Runner MCP topology heartbeat stopped.")
             return 0
@@ -1975,6 +1981,8 @@ def _local_self_update_manager(
     config_dir: Path,
     *,
     enable_tests: bool = False,
+    local_approved_execution=None,
+    active_revision_provider=None,
 ) -> SelfUpdateManager:
     paths, settings, registry = read_private_runtime(config_dir)
     _, safety = operator_stop_status(config_dir)
@@ -2004,7 +2012,23 @@ def _local_self_update_manager(
         tests=tests,
         source=source,
         resource_url=settings.resource_url,
+        local_approved_execution=local_approved_execution,
+        active_revision_provider=active_revision_provider,
     )
+
+
+def cmd_local_update_once(args: argparse.Namespace) -> int:
+    """The F30 v9 fixed user-systemd timer/oneshot runs OUTSIDE the server."""
+    config_dir = _config_dir(args.config_dir)
+    result = run_local_starter_once(config_dir)
+    if result is None:
+        print("LOCAL_UPDATE_STARTER=NO_APPROVED_CANDIDATE")
+        return 0
+    if result is True:
+        print("LOCAL_UPDATE_STARTER=COMPLETED_DURABLE_ACK")
+        return 0
+    print("LOCAL_UPDATE_STARTER=FAILED_LOCAL_RECOVERY_REQUIRED", file=sys.stderr)
+    return 2
 
 
 def cmd_self_update_bootstrap(args: argparse.Namespace) -> int:
@@ -2194,6 +2218,7 @@ def cmd_serve(
         ),
         server_bind_host=bind_host,
         server_bind_port=args.port,
+        local_update_enabled=(owner_port is None and local_systemd_starter_ready()),
     )
     uvicorn.run(
         app,
@@ -2287,6 +2312,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stop.add_argument("stop_action", choices=("on", "status", "off"))
     stop.set_defaults(func=cmd_emergency_stop)
+
+    local_once = subparsers.add_parser(
+        "local-update-once",
+        help="Run the root-approved update from the existing independent systemd timer.",
+    )
+    local_once.set_defaults(func=cmd_local_update_once)
 
     self_update_bootstrap = subparsers.add_parser(
         "self-update-bootstrap",

@@ -1,0 +1,202 @@
+"""B3b wiring tests for original heartbeat and independent one-shot launcher."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from runner_mcp import local_update_starter as starter
+from runner_mcp import local_update_interrupted_recovery as interrupted
+from runner_mcp import local_fabric_observer as fabric
+from runner_mcp import tunnel_topology_heartbeat as heartbeat
+from runner_mcp.local_release_manifest import LocalReleaseProof
+
+BASE = "a" * 40
+TARGET = "b" * 40
+OPERATION = "9" * 32
+
+
+def test_fabric_pulse_is_optional_and_does_not_replace_aifordable_attestation():
+    events = []
+    observed = heartbeat.run_topology_heartbeat_once(
+        Path("/virtual"),
+        refresh=lambda _dir: (
+            events.append("AIfordable-topology-attested")
+            or {"state": "qualified", "reason": "up", "qualified": True}
+        ),
+        fabric_pulse=lambda _dir: events.append("Fabric-runtime-pulse") or False,
+    )
+    assert observed.healthy is True
+    assert observed.qualified is True
+    assert events == ["AIfordable-topology-attested", "Fabric-runtime-pulse"]
+
+
+def test_fabric_failure_does_not_break_existing_tunnel_attestation():
+    outcome = heartbeat.run_topology_heartbeat_once(
+        Path("/virtual"),
+        refresh=lambda _: {"state": "qualified", "reason": "pass", "qualified": True},
+        fabric_pulse=lambda _: (_ for _ in ()).throw(RuntimeError("offline Fabric")),
+    )
+    assert outcome.healthy is True
+    assert outcome.qualified is True
+
+
+def test_fabric_pulse_continues_if_tunnel_attestation_is_unavailable():
+    calls = []
+    def unavailable(_):
+        raise heartbeat.TunnelTopologyRefreshError("AIfordable unavailable")
+    outcome = heartbeat.run_topology_heartbeat_once(
+        Path("/virtual"),
+        refresh=unavailable,
+        fabric_pulse=lambda _dir: calls.append("offline-buffered") or True,
+    )
+    assert outcome.healthy is False
+    assert calls == ["offline-buffered"]
+
+
+def test_fabric_pulse_requires_manifest_verified_current_process(monkeypatch):
+    cfg = Path("/virtual")
+    observed = []
+    monkeypatch.setattr(
+        fabric, "collect_current_fabric_pulse", lambda _: None,
+    )
+    monkeypatch.setattr(fabric, "LocalPulseOutbox", lambda _: observed.append("outbox"))
+    assert fabric.emit_current_fabric_heartbeat(cfg) is False
+    assert observed == []
+
+
+def test_no_approved_candidate_is_harmless_timer_tick(monkeypatch):
+    settings = SimpleNamespace(
+        fabric_resource_url=None, fabric_bearer_token=None,
+    )
+    monkeypatch.setattr(starter, "local_systemd_starter_ready", lambda: True)
+    monkeypatch.setattr(
+        starter, "read_private_runtime",
+        lambda _: (SimpleNamespace(config_dir=Path("/virtual")), settings, None),
+    )
+    monkeypatch.setattr(starter, "read_local_release_approval", lambda: None)
+    assert starter.run_local_starter_once(Path("/virtual")) is None
+
+
+def test_serving_mcp_can_only_schedule_existing_timer_never_claim_success(monkeypatch):
+    grant = SimpleNamespace(target_commit=TARGET, operation_id=OPERATION)
+    monkeypatch.setattr(starter, "read_local_release_approval", lambda: grant)
+    monkeypatch.setattr(starter, "local_systemd_starter_ready", lambda: True)
+    command = []
+    monkeypatch.setattr(
+        starter.subprocess, "run",
+        lambda argv, **_: command.append(argv) or SimpleNamespace(returncode=0),
+    )
+    result = starter.trigger_existing_local_starter(TARGET)
+    assert result == {
+        "state": "scheduled", "job_id": OPERATION,
+        "commit": TARGET, "execution_verified": "false",
+    }
+    assert command == [[
+        "systemctl", "--user", "--no-block",
+        "start", starter.STARTER_UNIT,
+    ]]
+    with pytest.raises(starter.LocalCutoverError):
+        starter.trigger_existing_local_starter(BASE)
+
+
+def test_wrong_or_missing_active_service_is_never_accepted(monkeypatch):
+    monkeypatch.setattr(starter, "_systemd_properties", lambda _: None)
+    settings = SimpleNamespace(
+        resource_url="http://127.0.0.1:8000/mcp",
+        bearer_token="s" * 40,
+    )
+    monkeypatch.setattr(
+        starter, "read_private_runtime",
+        lambda _: (SimpleNamespace(), settings, None),
+    )
+    monkeypatch.setattr(starter.time, "sleep", lambda _: None)
+    with pytest.raises(starter.LocalCutoverError):
+        starter.current_loaded_service(
+            config_dir=Path("/virtual"),
+            expected_commit=BASE, expected_version="0.1.249",
+            expected_manifest="c" * 64, timeout_seconds=0.01,
+        )
+
+
+def test_starter_capability_requires_existing_timer_and_fixed_local_unit(monkeypatch):
+    monkeypatch.setattr(starter, "local_systemd_starter_ready", lambda: False)
+    proof = LocalReleaseProof(
+        source_revision=BASE, artifact_digest="c" * 64,
+        record_sha256="d" * 64, build_version="0.1.249",
+        manifest_sha256="e" * 64, serving_epoch="f" * 32,
+        selected_loaded_code_sha256="0" * 64,
+    )
+    assert not starter.local_install_and_rollback_ready(Path("/virtual"), proof)
+
+
+
+def test_interrupted_old_job_recovers_from_existing_b2_snapshot(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.mkdir(mode=0o700)
+    job = "9" * 32
+    previous = "a" * 40
+    path = cfg / "self-update-install-artifacts" / job / "local-recovery"
+    path.mkdir(parents=True, mode=0o700)
+    payload = {
+        "operation_id": job, "previous_slot": str(tmp_path / previous),
+        "previous_commit": previous, "previous_version": "0.1.249",
+        "previous_wheel_sha256": "c" * 64,
+        "previous_record_sha256": "d" * 64,
+        "previous_manifest_sha256": "e" * 64,
+        "paths": {"unit-dropin": str(tmp_path / "systemd" / "unit.conf")},
+    }
+    (path / "snapshot.json").write_text(json.dumps(payload))
+    jobs = cfg / "self-update-jobs"
+    jobs.mkdir(mode=0o700)
+    (jobs / f"{job}.json").write_text(json.dumps({
+        "job_id": job, "commit": "b" * 40, "state": "interrupted",
+    }))
+    effect = []
+    monkeypatch.setattr(interrupted, "_manager_job_empty", lambda: True)
+    monkeypatch.setattr(interrupted, "rollback_local_release",
+                        lambda **_: effect.append("b2-recovery"))
+    existing_job = SimpleNamespace(state=None, finished_at=None, current_step=None)
+    manager = SimpleNamespace(
+        _project_config=lambda: SimpleNamespace(root=tmp_path / "checkout"),
+        source=SimpleNamespace(sync_project_main_commit=lambda *_: None),
+        _jobs={job: existing_job},
+        _persist_job=lambda _: effect.append("durable-failed"),
+    )
+    from runner_mcp import cli
+    monkeypatch.setattr(cli, "_local_self_update_manager", lambda _: manager)
+    monkeypatch.setattr("runner_mcp.source_control.clean_head",
+                        lambda _: {"commit": previous})
+    assert interrupted.recover_interrupted_local_cutover(
+        cfg, confirm_old=lambda _: True,
+    ) == 1
+    assert effect == ["b2-recovery", "durable-failed"]
+    assert existing_job.error_category == "interrupted_local_cutover_restored"
+
+
+def test_pending_manager_job_blocks_duplicate_native_rollback(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.mkdir(mode=0o700)
+    job = "9" * 32
+    path = cfg / "self-update-install-artifacts" / job / "local-recovery"
+    path.mkdir(parents=True)
+    (path / "snapshot.json").write_text(json.dumps({
+        "operation_id": job, "previous_slot": str(tmp_path / ("a" * 40)),
+        "previous_commit": "a" * 40,
+    }))
+    jobs = cfg / "self-update-jobs"
+    jobs.mkdir()
+    (jobs / f"{job}.json").write_text(json.dumps({
+        "job_id": job, "commit": "b" * 40, "state": "installing",
+    }))
+    monkeypatch.setattr(interrupted, "_manager_job_empty", lambda: False)
+    calls = []
+    monkeypatch.setattr(interrupted, "rollback_local_release",
+                        lambda **_: calls.append("FORBIDDEN"))
+    with pytest.raises(starter.LocalCutoverError, match="ambiguous"):
+        interrupted.recover_interrupted_local_cutover(
+            cfg, confirm_old=lambda _: True,
+        )
+    assert calls == []

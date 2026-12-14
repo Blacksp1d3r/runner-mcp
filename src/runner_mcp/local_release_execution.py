@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 import shutil
+from contextlib import nullcontext
 import stat
 import subprocess
 from collections.abc import Callable
@@ -385,6 +386,7 @@ def run_independent_local_update(
     previous_slot: Path, unit_dropin: Path,
     read_active: Callable[[], LocalServiceReadback],
     systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
+    admission_guard_held: bool = False,
 ) -> bool:
     """Full offline-build -> verify -> cutover -> metadata/ACK lifecycle.
 
@@ -426,7 +428,11 @@ def run_independent_local_update(
             raise LocalCutoverError("local updater has no dependency baseline")
         if manager.tests is None:
             raise LocalCutoverError("local updater test profiles unavailable")
-        with manager.tests.project_source_guard(SELF_PROJECT):
+        guard = (
+            nullcontext() if admission_guard_held
+            else manager.tests.project_source_guard(SELF_PROJECT)
+        )
+        with guard:
             manager.source.sync_project_main_commit(
                 SELF_PROJECT, approval.target_commit,
             )

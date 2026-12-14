@@ -482,6 +482,10 @@ def run_independent_local_update(
                 read_active=read_active, commit_after_health=commit_verified_target,
                 systemd=systemd,
             )
+    except LocalNativeJobAmbiguous:
+        # Do not race a possibly live user-systemd manager operation with
+        # source rollback; retain unit/preimage evidence for reconciliation.
+        raise
     except (
         LocalCutoverError, LocalRecoveryError, PackageInstallError,
         SelfUpdateError, SourceControlError, OSError, RuntimeError,

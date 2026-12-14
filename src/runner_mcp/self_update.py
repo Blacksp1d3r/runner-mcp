@@ -1157,7 +1157,7 @@ class SelfUpdateManager:
         first-party lifecycle must bind real install and rollback preflights
         before the alternative local gate can become READY.
         """
-        binding = self._local_approved_execution
+        binding = getattr(self, "_local_approved_execution", None)
         if binding is None:
             return None
         observed = binding.preflight()
@@ -1254,7 +1254,7 @@ class SelfUpdateManager:
             or runtime_activation_aligned is True
         )
         local_approval = self._qualified_local_approval()
-        local_binding = self._local_approved_execution is not None
+        local_binding = getattr(self, "_local_approved_execution", None) is not None
         local_ready = (
             local_binding
             and local_approval is not None
@@ -1347,7 +1347,7 @@ class SelfUpdateManager:
                 "Runner MCP self-update installation recovery is still pending"
             )
         approved_local = self._qualified_local_approval()
-        if self._local_approved_execution is not None:
+        if getattr(self, "_local_approved_execution", None) is not None:
             if approved_local is None or approved_local[1].target_commit != commit:
                 raise SelfUpdateError("Local root-released exact update unavailable")
         elif self._require_authenticated_candidate_admission:
@@ -1436,7 +1436,7 @@ class SelfUpdateManager:
         execution; preserve the B2 per-job local rollback snapshot for retry.
         """
         try:
-            binding = self._local_approved_execution
+            binding = getattr(self, "_local_approved_execution", None)
             if binding is None:
                 raise SelfUpdateError("Local update execution unavailable")
             current = self._qualified_local_approval()

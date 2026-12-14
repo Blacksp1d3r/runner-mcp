@@ -181,6 +181,7 @@ UNIT_DROP
 Description=Disposable independent Runner MCP local update starter
 [Service]
 Type=oneshot
+Environment=RUNNER_MCP_B5_CI_ONLY=1
 ExecStart=$release/venv/bin/python -m runner_mcp.cli --config-dir $cfg local-update-once
 TimeoutStartSec=900
 UNIT_STARTER
@@ -368,6 +369,9 @@ PY_STATUS
   # On a failed disposable job print only allowlisted durable status fields.
   # Never dump the private config, bearer, full journald or wheel paths.
   if [[ "$terminal" == failed ]]; then
+    journalctl --user --no-pager --output=cat \
+      -u runner-mcp-local-update.service \
+      | grep '^B5_CI_' | tail -n 25 || true
     python - "$receipt" <<'PY_DIAG'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:

@@ -27,6 +27,10 @@ if [[ -e "$unit" || -L "$unit" || -e "$dropdir" ||
   exit 1
 fi
 cleanup() {
+  # The main ERR trap already reports real test failures. EXIT cleanup may
+  # legitimately find services/files absent after either scenario; those
+  # idempotent removals must not print spurious FAIL after a proven PASS.
+  trap - ERR
   set +e
   systemctl --user disable --now runner-mcp-local-update.timer >/dev/null 2>&1
   systemctl --user stop runner-mcp-local-update.service runner-mcp.service >/dev/null 2>&1

@@ -520,17 +520,18 @@ def _running_starter_unit_properties(properties: dict[str, str]) -> bool:
         return False
     state = properties.get("ActiveState")
     phase = properties.get("SubState")
-    pid_key = (
-        "ControlPID" if state == "activating" and phase == "start"
-        else "MainPID" if state == "active" and phase == "running"
-        else None
-    )
-    if pid_key is None:
-        return False
-    raw_pid = properties.get(pid_key, "")
-    if not raw_pid.isascii() or not raw_pid.isdecimal():
-        return False
-    return int(raw_pid) > 1
+    def running_pid(key: str) -> bool:
+        raw = properties.get(key, "")
+        return raw.isascii() and raw.isdecimal() and int(raw) > 1
+
+    # Empirical real-user-systemd B5: Type=oneshot has ActiveState=activating,
+    # SubState=start, MainPID>1 and ControlPID=0 on the CI host. Other
+    # supported systemd generations may report the ExecStart process under
+    # ControlPID instead. Accept either *process-bearing* field, never an
+    # enabled/queued/start-pre/exited unit without a valid running PID.
+    if state == "activating" and phase == "start":
+        return running_pid("ControlPID") or running_pid("MainPID")
+    return state == "active" and phase == "running" and running_pid("MainPID")
 
 
 def local_starter_oneshot_active() -> bool:

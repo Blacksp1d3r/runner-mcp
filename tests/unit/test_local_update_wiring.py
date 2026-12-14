@@ -208,6 +208,8 @@ def test_pending_manager_job_blocks_duplicate_native_rollback(tmp_path, monkeypa
     ("active", "sub", "control", "main", "unit", "expected"),
     [
         ("activating", "start", "28170", "0", starter.STARTER_UNIT, True),
+        # Actual GitHub-hosted Type=oneshot: MainPID is populated, ControlPID=0.
+        ("activating", "start", "0", "28170", starter.STARTER_UNIT, True),
         ("active", "running", "0", "28170", starter.STARTER_UNIT, True),
         ("activating", "start", "0", "0", starter.STARTER_UNIT, False),
         ("activating", "start", "", "0", starter.STARTER_UNIT, False),

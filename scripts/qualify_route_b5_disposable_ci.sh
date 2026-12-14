@@ -269,6 +269,41 @@ if status.get("local_release_manifest_verified") is not True:
     print("B5_DISPOSABLE_PROVENANCE_DIAGNOSTIC=" + str({
         field: status.get(field) for field in fields
     }), flush=True)
+    # Independent disposable same-wheel process. Categorically diagnose
+    # SOURCE/RECORD/code/ctime without exposing private paths or credentials.
+    import subprocess
+    diagnostic = r"""
+import sys
+from pathlib import Path
+import runner_mcp.cli
+from runner_mcp import local_release_manifest as m
+from runner_mcp import active_build_provenance as a
+from runner_mcp.serving_process_readonly import observe_current_process_modules
+p = Path(m.__file__).parent
+e = Path(sys.executable)
+r = m._installed_release_root(e,p)
+g = a._process_generation()
+modules = sys.modules
+print('B5_B1_DIAG=' + repr({
+ 'release_layout': r is not None,
+ 'disk_record_and_wheel': r is not None and m._release_material(r,p,'0.1.249') is not None,
+ 'generation': g is not None,
+ 'source_before_pid': g is not None and a._installed_files_predate_process(p,g[1]),
+ 'imports_in_release': a._current_python_imports_are_installed(p,modules),
+ 'loaded_code_matches_source': a._loaded_code_matches_installed_sources(p,modules),
+ 'module_observation': observe_current_process_modules(
+ imported_version='0.1.249',
+ installed_distribution_version='0.1.249',modules=modules
+ ).get('loadedCodeObservationComplete'),
+}))
+"""
+    diagnostic_python = cfg.parent / "releases" / commit / "venv" / "bin" / "python"
+    done = subprocess.run(
+        [str(diagnostic_python), "-c", diagnostic],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    print(done.stdout[:1400], flush=True)
+    print("B5_DIAG_PROCESS_RETURN=" + str(done.returncode), flush=True)
 assert status.get("local_release_manifest_verified") is True, "manifest not observed"
 assert status.get("active_artifact_revision") == commit, "loaded commit differs"
 assert status.get("self_update_ready") is True, "autonomous updater not ready"

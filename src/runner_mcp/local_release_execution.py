@@ -274,6 +274,7 @@ def activate_or_rollback(
     previous_slot: Path, prepared: PreparedLocalRelease,
     config_dir: Path, artifacts_root: Path, unit_dropin: Path,
     previous_service: LocalServiceReadback, read_active: Callable[[], LocalServiceReadback],
+    commit_after_health: Callable[[], None],
     systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
 ) -> bool:
     """Independent process owns one exact reversible native update.
@@ -298,7 +299,7 @@ def activate_or_rollback(
         or not independent_from_server(previous_service.pid)
     ):
         raise LocalCutoverError("independent local update authority not established")
-    if not callable(read_active) or not callable(systemd):
+    if not callable(read_active) or not callable(systemd) or not callable(commit_after_health):
         raise LocalCutoverError("local activation/health callbacks missing")
     recovery = prepare_local_recovery(
         artifacts_root=artifacts_root, operation_id=approval.operation_id,
@@ -327,10 +328,12 @@ def activate_or_rollback(
         )
 
     try:
+        # Even a partially completed atomic drop-in operation must enter
+        # the same B2 recovery transaction, not leave a mixed unit state.
+        attempted_cutover = True
         _replace_dropin(
             unit_dropin, old_python=old_python, new_python=new_python,
         )
-        attempted_cutover = True
         systemd(("daemon-reload",))
         systemd(("restart", _SERVICE))
         actual = read_active()
@@ -340,6 +343,9 @@ def activate_or_rollback(
             or actual.start_ticks == previous_service.start_ticks
         ):
             raise LocalCutoverError("new local service generation not attested")
+        # Only the independent actor may commit both baseline metadata files;
+        # on any failure the preceding B2 snapshot restores the full pair.
+        commit_after_health()
         return True
     except (LocalCutoverError, OSError, RuntimeError, LocalRecoveryError):
         if attempted_cutover:
@@ -356,3 +362,127 @@ def activate_or_rollback(
                     "local update failed; original release recovery UNVERIFIED"
                 ) from exc
         raise LocalCutoverError("local update failed; previous release restored") from None
+
+
+
+def run_independent_local_update(
+    *, manager: object, approval: LocalReleaseApproval,
+    previous_proof: LocalReleaseProof, previous_service: LocalServiceReadback,
+    previous_slot: Path, unit_dropin: Path,
+    read_active: Callable[[], LocalServiceReadback],
+    systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
+) -> bool:
+    """Full offline-build -> verify -> cutover -> metadata/ACK lifecycle.
+
+    This method is wired to the EXISTING SelfUpdateManager local executor.
+    Caller must be a process independently started by an existing systemd
+    timer, not the serving Runner-MCP process. The manager retains its
+    established project test profiles and durable job/journal semantics.
+
+    A release wheel pin is verified after build; if CI wheel bytes differ,
+    DENY without touching a service. Nothing silently downloads or replaces
+    third-party requirements. The prior release stays unchanged.
+    """
+    from .self_update import (
+        SELF_PROJECT,
+        SelfUpdateError,
+        _compatibility_contract,
+    )
+    from .source_control import SourceControlError, clean_head
+
+    if (
+        not isinstance(approval, LocalReleaseApproval)
+        or not approval_matches_active(approval, previous_proof)
+        or not independent_from_server(previous_service.pid)
+    ):
+        raise LocalCutoverError("independent local update baseline denied")
+    if not isinstance(unit_dropin, Path) or unit_dropin.is_symlink():
+        raise LocalCutoverError("local service unit unavailable")
+    source_root = None
+    changed_source = False
+    try:
+        # The existing SelfUpdateManager is deliberately used rather than
+        # creating a second project registry, test scheduler, or updater.
+        config = manager._project_config()
+        source_root = config.root.resolve(strict=True)
+        if clean_head(source_root)["commit"] != previous_proof.source_revision:
+            raise LocalCutoverError("local updater source baseline drift")
+        baseline_contract = manager._compatibility_record()
+        if baseline_contract is None:
+            raise LocalCutoverError("local updater has no dependency baseline")
+        if manager.tests is None:
+            raise LocalCutoverError("local updater test profiles unavailable")
+        with manager.tests.project_source_guard(SELF_PROJECT):
+            manager.source.sync_project_main_commit(
+                SELF_PROJECT, approval.target_commit,
+            )
+            changed_source = True
+            if clean_head(source_root)["commit"] != approval.target_commit:
+                raise LocalCutoverError("approved source revision changed")
+            target_contract = _compatibility_contract(source_root)
+            if target_contract != baseline_contract:
+                raise LocalCutoverError("dependency change cannot self-update")
+            manager._wait_for_profile("lint")
+            manager._wait_for_profile("unit")
+            wheel = manager._package_installer.build_wheel(
+                source_root=source_root,
+                job_id=approval.operation_id,
+                label="target",
+            )
+            if clean_head(source_root)["commit"] != approval.target_commit:
+                raise LocalCutoverError("local candidate source changed during build")
+            # Verify the exact root-issued pin BEFORE creating a new slot.
+            sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+            rec = _wheel_record_digest(wheel)
+            if not approval_matches_target(
+                approval, target_commit=approval.target_commit,
+                target_version=approval.target_version,
+                wheel_sha256=sha, record_sha256=rec or "",
+            ):
+                raise LocalCutoverError("locally built wheel differs from approved bytes")
+            new = prepare_target_release(
+                approval=approval, previous=previous_slot,
+                source_wheel=wheel,
+                artifacts_root=manager._package_installer.artifacts_root,
+                config_dir=manager.config_dir,
+            )
+
+            def commit_verified_target() -> None:
+                # The existing paired metadata files are backed up by B2,
+                # before changing either. An exception triggers native
+                # rollback and restoration of both unchanged preimages.
+                manager._record_installed_commit(approval.target_commit)
+                manager._write_compatibility_record(target_contract)
+                if (
+                    manager._installed_commit() != approval.target_commit
+                    or manager._compatibility_record() != target_contract
+                ):
+                    raise LocalCutoverError("target metadata readback failed")
+
+            return activate_or_rollback(
+                approval=approval, previous_proof=previous_proof,
+                previous_slot=previous_slot, prepared=new,
+                config_dir=manager.config_dir,
+                artifacts_root=manager._package_installer.artifacts_root,
+                unit_dropin=unit_dropin, previous_service=previous_service,
+                read_active=read_active, commit_after_health=commit_verified_target,
+                systemd=systemd,
+            )
+    except (
+        LocalCutoverError, LocalRecoveryError, PackageInstallError,
+        SelfUpdateError, SourceControlError, OSError, RuntimeError,
+    ) as exc:
+        # Reconcile the canonical checkout after a proven failure/rollback,
+        # without touching the old Python wheel/venv or backing up history.
+        if changed_source and source_root is not None:
+            try:
+                manager.source.sync_project_main_commit(
+                    SELF_PROJECT, previous_proof.source_revision,
+                )
+                if clean_head(source_root)["commit"] != previous_proof.source_revision:
+                    raise LocalCutoverError("old source revision not restored")
+            except (SourceControlError, OSError, LocalCutoverError) as restore:
+                raise LocalCutoverError(
+                    "local update failed; source rollback UNVERIFIED"
+                ) from restore
+        raise LocalCutoverError("local update denied or rolled back") from exc

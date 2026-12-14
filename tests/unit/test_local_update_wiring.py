@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from runner_mcp import local_update_interrupted_recovery as interrupted
 from runner_mcp import local_update_starter as starter
 from runner_mcp import tunnel_topology_heartbeat as heartbeat
 from runner_mcp.local_release_manifest import LocalReleaseProof
+from runner_mcp.self_update import SelfUpdateJobState, SelfUpdateManager
 
 BASE = "a" * 40
 TARGET = "b" * 40
@@ -243,10 +245,6 @@ def test_reboot_job_readback_does_not_interrupt_live_native_oneshot(
     tmp_path, monkeypatch,
 ):
     """New server generation reads, but never changes, the timer-owned receipt."""
-    from datetime import UTC, datetime
-    from runner_mcp.self_update import SelfUpdateManager, SelfUpdateJobState
-    from runner_mcp import local_update_starter as local
-
     operation = "9" * 32
     jobs_root = tmp_path / "self-update-jobs"
     jobs_root.mkdir(mode=0o700)
@@ -265,7 +263,7 @@ def test_reboot_job_readback_does_not_interrupt_live_native_oneshot(
     manager._pending_install_transaction = lambda: None
     persistence = []
     manager._persist_job = lambda entry: persistence.append(entry)
-    monkeypatch.setattr(local, "local_starter_oneshot_active", lambda: True)
+    monkeypatch.setattr(starter, "local_starter_oneshot_active", lambda: True)
 
     manager._load_existing_jobs()
     assert manager._jobs[operation].state is SelfUpdateJobState.INSTALLING
@@ -276,7 +274,7 @@ def test_reboot_job_readback_does_not_interrupt_live_native_oneshot(
     # A *completed* oneshot does not count: normal interrupted recovery
     # remains possible after a crash where no independent process survives.
     manager._jobs = {}
-    monkeypatch.setattr(local, "local_starter_oneshot_active", lambda: False)
+    monkeypatch.setattr(starter, "local_starter_oneshot_active", lambda: False)
     manager._load_existing_jobs()
     assert manager._jobs[operation].state is SelfUpdateJobState.INTERRUPTED
     assert len(persistence) == 1

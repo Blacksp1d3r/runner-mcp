@@ -119,7 +119,6 @@ from .github_runtime import (
 from .github_watcher import GitHubWatcherCursorStore
 from .host_integrity import HostIntegrityState, HostRuntimeIntegrityGate
 from .host_integrity_linux import LinuxJournalDiagnosticAdapter
-from .local_fabric_observer import emit_current_fabric_heartbeat
 from .local_update_starter import local_systemd_starter_ready, run_local_starter_once
 from .onboarding import (
     OnboardingError,
@@ -1607,9 +1606,7 @@ def cmd_autostart(args: argparse.Namespace) -> int:
 def cmd_topology_heartbeat(args: argparse.Namespace) -> int:
     config_dir = _config_dir(args.config_dir)
     if args.topology_heartbeat_action == "once":
-        outcome = run_topology_heartbeat_once(
-            config_dir, fabric_pulse=emit_current_fabric_heartbeat,
-        )
+        outcome = run_topology_heartbeat_once(config_dir)
         payload = outcome.public_dict()
         print(
             f"state={payload['state']} "
@@ -1620,9 +1617,7 @@ def cmd_topology_heartbeat(args: argparse.Namespace) -> int:
     if args.topology_heartbeat_action == "run":
         print("Runner MCP topology heartbeat running.")
         try:
-            run_topology_heartbeat_forever(
-                config_dir, fabric_pulse=emit_current_fabric_heartbeat,
-            )
+            run_topology_heartbeat_forever(config_dir)
         except KeyboardInterrupt:
             print("Runner MCP topology heartbeat stopped.")
             return 0

@@ -1,0 +1,53 @@
+name: B5 disposable systemd automatic update and rollback
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/route-b5-disposable-systemd.yml"
+      - "scripts/qualify_route_b5_disposable_ci.sh"
+      - "src/runner_mcp/local_release_execution.py"
+      - "src/runner_mcp/local_update_starter.py"
+      - "src/runner_mcp/local_update_approval.py"
+      - "src/runner_mcp/local_update_recovery.py"
+      - "src/runner_mcp/local_release_manifest.py"
+      - "src/runner_mcp/self_update.py"
+      - "src/runner_mcp/cli.py"
+      - "src/runner_mcp/server.py"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-mcp-route-b5-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  real-two-case-self-update:
+    name: .249 to .250 real systemd, health and rollback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact review candidate without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up existing project Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install only existing declared CI dependencies
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: python -m pip install -e '.[dev]'
+
+      - name: Prove autonomous good .250 and bad .250 rollback in a disposable user-systemd manager
+        shell: bash
+        env:
+          RUNNER_MCP_B5_CI_ONLY: "1"
+          EXACT_PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/qualify_route_b5_disposable_ci.sh

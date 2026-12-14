@@ -421,7 +421,14 @@ def run_independent_local_update(
         raise LocalCutoverError("local service unit unavailable")
     source_root = None
     changed_source = False
+    # CI-only phase diagnostics: no private path or exception message.
+    b5_disposable = os.environ.get("RUNNER_MCP_B5_CI_ONLY") == "1"
+    stage = "preflight"
+    def trace(phase: str) -> None:
+        if b5_disposable:
+            print("B5_CI_STAGE=" + phase, flush=True)
     try:
+        trace(stage)
         # The existing SelfUpdateManager is deliberately used rather than
         # creating a second project registry, test scheduler, or updater.
         config = manager._project_config()
@@ -438,6 +445,8 @@ def run_independent_local_update(
             else manager.tests.project_source_guard(SELF_PROJECT)
         )
         with guard:
+            stage = "source-sync"
+            trace(stage)
             manager.source.sync_project_main_commit(
                 SELF_PROJECT, approval.target_commit,
             )
@@ -447,8 +456,14 @@ def run_independent_local_update(
             target_contract = _compatibility_contract(source_root)
             if target_contract != baseline_contract:
                 raise LocalCutoverError("dependency change cannot self-update")
+            stage = "lint"
+            trace(stage)
             manager._wait_for_profile("lint")
+            stage = "unit"
+            trace(stage)
             manager._wait_for_profile("unit")
+            stage = "wheel"
+            trace(stage)
             # Reuse the already staged CI/owner wheel when present. Its
             # original bytes are checked against the exact root-issued grant
             # below; rebuilding would not necessarily reproduce the CI SHA.
@@ -479,6 +494,8 @@ def run_independent_local_update(
                 wheel_sha256=sha, record_sha256=rec or "",
             ):
                 raise LocalCutoverError("locally built wheel differs from approved bytes")
+            stage = "prepare"
+            trace(stage)
             new = prepare_target_release(
                 approval=approval, previous=previous_slot,
                 source_wheel=wheel,
@@ -498,6 +515,8 @@ def run_independent_local_update(
                 ):
                     raise LocalCutoverError("target metadata readback failed")
 
+            stage = "cutover"
+            trace(stage)
             return activate_or_rollback(
                 approval=approval, previous_proof=previous_proof,
                 previous_slot=previous_slot, prepared=new,
@@ -515,6 +534,9 @@ def run_independent_local_update(
         LocalCutoverError, LocalRecoveryError, PackageInstallError,
         SelfUpdateError, SourceControlError, OSError, RuntimeError,
     ) as exc:
+        if b5_disposable:
+            print("B5_CI_FAILURE_STAGE=" + stage
+                  + " exception=" + type(exc).__name__, flush=True)
         # Reconcile the canonical checkout after a proven failure/rollback,
         # without touching the old Python wheel/venv or backing up history.
         if changed_source and source_root is not None:

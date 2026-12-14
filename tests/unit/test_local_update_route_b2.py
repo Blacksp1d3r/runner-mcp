@@ -266,6 +266,7 @@ def _manager_fixture(monkeypatch: pytest.MonkeyPatch):
     manager._jobs = {}
     manager._active_revision_provider = lambda: BASE
     manager._retain_activation_baseline = True
+    manager._restart_components = frozenset({"server"})
     manager._require_authenticated_candidate_admission = True
     manager._server_activation_scheduler = None
     manager._original_target_approval_reader = None

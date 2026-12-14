@@ -1,8 +1,8 @@
 """#341: B3 independent local per-release install / activation / rollback."""
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 

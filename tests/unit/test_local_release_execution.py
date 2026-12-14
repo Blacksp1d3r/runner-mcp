@@ -1,7 +1,10 @@
 """#341: B3 independent local per-release install / activation / rollback."""
 from __future__ import annotations
 
+import hashlib
+import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -199,3 +202,61 @@ def test_native_timeout_never_implies_safe_restart(monkeypatch):
         raise subprocess.TimeoutExpired(cmd="systemctl", timeout=90)
     with pytest.raises(effect.LocalNativeJobAmbiguous, match="ambiguous"):
         effect._invoke_systemd(("restart", "runner-mcp.service"), runner=timeout)
+
+
+
+def test_prepares_new_slot_without_modifying_original_venv(tmp_path, monkeypatch):
+    prior, target, _unit, config, artifacts = _paths(tmp_path)
+    shutil.rmtree(target)
+    prior_pkg = prior / "venv" / "lib" / "python3.12" / "site-packages" / "runner_mcp"
+    prior_pkg.mkdir(parents=True)
+    (prior_pkg / "__init__.py").write_bytes(b"old-version-original")
+    wheel = artifacts / "aifordable_runner_mcp-0.1.250-py3-none-any.whl"
+    wheel.write_bytes(b"candidate bytes are pinned before installing")
+    expected = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    pin = replace(APPROVAL, target_wheel_sha256=expected)
+    events = []
+
+    class ExistingInstaller:
+        def __init__(self, *, config_dir, python_executable):
+            assert config_dir == config
+            assert python_executable == target / "venv" / "bin" / "python"
+            events.append("new-venv-bound")
+
+        def install_wheel(self, candidate):
+            assert candidate == wheel
+            events.append("install-only-target")
+
+        def verify_runtime(self):
+            events.append("verify-target")
+
+        def publish_release_manifest(self, **kw):
+            assert kw["source_revision"] == TARGET
+            assert kw["expected_wheel_sha256"] == expected
+            events.append("publish-new-only")
+            return "4" * 64
+
+    monkeypatch.setattr(effect, "SelfUpdatePackageInstaller", ExistingInstaller)
+    monkeypatch.setattr(effect, "_wheel_record_digest", lambda _: TARGET_RECORD)
+    monkeypatch.setattr(
+        effect, "_release_material",
+        lambda *_: (
+            {
+                "commit": TARGET, "wheel_sha256": expected,
+                "record_sha256": TARGET_RECORD,
+            },
+            wheel, "4" * 64,
+        ),
+    )
+    staged = effect.prepare_target_release(
+        approval=pin, previous=prior, source_wheel=wheel,
+        artifacts_root=artifacts, config_dir=config,
+    )
+    assert staged.root == target
+    assert staged.wheel_sha256 == expected
+    assert (prior_pkg / "__init__.py").read_bytes() == b"old-version-original"
+    assert (target / prior_pkg.relative_to(prior) / "__init__.py").read_bytes() == b"old-version-original"
+    assert events == [
+        "new-venv-bound", "install-only-target", "verify-target",
+        "publish-new-only",
+    ]

@@ -372,14 +372,42 @@ PY_STATUS
     journalctl --user --no-pager --output=cat \
       -u runner-mcp-local-update.service \
       | grep '^B5_CI_' | tail -n 25 || true
-    python - "$receipt" <<'PY_DIAG'
-import json, sys
+    python - "$receipt" "$cfg" <<'PY_DIAG'
+import json, re, sys
+from pathlib import Path
+from runner_mcp.onboarding import load_env_file
 with open(sys.argv[1], encoding="utf-8") as handle:
     job = json.load(handle)
 fields = ("state", "current_step", "error_category", "restart_required")
 print("B5_DISPOSABLE_JOB_DIAGNOSTIC=" + str({
     name: job.get(name) for name in fields
 }), flush=True)
+# Read only isolated disposable TestRunner receipts; no full log, credential,
+# absolute runtime paths or unrelated test suite output leaves the process.
+env = load_env_file(Path(sys.argv[2]) / "runner-mcp.env")
+jobs = Path(env["RUNNER_MCP_TEST_JOBS_ROOT"])
+for meta in sorted(jobs.glob("*.json"))[:20]:
+    try:
+        row = json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    if row.get("suite") not in {"unit", "lint"}:
+        continue
+    print("B5_CI_TEST_STATUS=" + str({
+        name: row.get(name) for name in ("suite", "status", "exit_code", "error_category")
+    }), flush=True)
+    if row.get("suite") != "unit" or row.get("status") != "failed":
+        continue
+    logfile = meta.with_suffix(".log")
+    if not logfile.is_file():
+        continue
+    lines = logfile.read_text(encoding="utf-8", errors="replace").splitlines()
+    safe = [line[:220] for line in lines if re.match(
+        r"^(?:FAILED tests/unit/[A-Za-z0-9_./-]+::[A-Za-z0-9_\[\]-]+|"
+        r"=+ (?:short test summary info|FAILURES|ERRORS) =+|"
+        r"E   (?:AssertionError|AttributeError|TypeError|ValueError|RuntimeError):)",
+        line)]
+    print("B5_CI_UNIT_FAILING_TESTS=" + repr(safe[:12]), flush=True)
 PY_DIAG
   fi
   new_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"

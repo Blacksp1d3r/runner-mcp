@@ -188,6 +188,7 @@ from .known_project_catalog import (
     register_known_project as register_known_project_binding,
 )
 from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
+from .local_update_approval import LocalApprovedUpdateExecution
 from .migration_jobs import MigrationJobError, MigrationJobRunner
 from .migration_planning import (
     async_migration_approval_material,
@@ -556,6 +557,7 @@ def build_mcp(
     self_update_retain_installed_provenance: bool = False,
     active_build_provenance_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
     local_release_provider: Callable[[], LocalReleaseProof | None] | None = None,
+    local_approved_update_execution: LocalApprovedUpdateExecution | None = None,
     original_serving_wheel_path: Path | None = None,
     serving_epoch: ServingInstanceEpoch | None = None,
     tunnel_expected: bool = False,
@@ -734,6 +736,7 @@ def build_mcp(
         original_a7_committed_reader=self_update_committed_owner_reader,
         original_serving_build_provider=active_build_provenance_provider,
         original_serving_wheel_path=original_serving_wheel_path,
+        local_approved_execution=local_approved_update_execution,
         original_baseline_metadata_adopter=self_update_owner_metadata_adopter,
     )
     _register_original_owner_baseline_reconciler(
@@ -1058,6 +1061,17 @@ def build_mcp(
                 ),
                 "loaded_module_wheel_identity_verified": True,
                 "selected_loaded_code_wheel_verified": True,
+                # Unlike original independent owner attestation, this is a
+                # local-only readiness claim, and requires the actual manager
+                # to have root-approved installer+recovery capabilities.
+                "self_update_ready": (
+                    result.get("self_update_ready") is True
+                    and result.get("local_update_binding_registered") is True
+                    and result.get("local_update_capability_verified") is True
+                    and result.get("local_update_installer_and_rollback_ready") is True
+                    and local_release.source_revision
+                    == result.get("self_update_history_last_installed_commit")
+                ),
             })
         qualified = None
         if active_build_provenance_provider is not None:
@@ -4423,6 +4437,7 @@ def create_app(
     tunnel_readiness_provider: Callable[[], TunnelReadinessEvidence] | None = None,
     host_dispatch_evidence_provider: Callable[[], HostDispatchEvidence] | None = None,
     active_build_owner: ActiveBuildOwnerInputs | None = None,
+    local_approved_update_execution: LocalApprovedUpdateExecution | None = None,
 ) -> Starlette:
     settings = settings or Settings.from_env()
     registry = registry or load_project_registry(settings.projects_config)
@@ -4534,6 +4549,7 @@ def create_app(
         ),
         active_build_provenance_provider=qualified_active_build,
         local_release_provider=local_serving_release,
+        local_approved_update_execution=local_approved_update_execution,
         original_serving_wheel_path=(
             active_build_owner.wheel
             if type(active_build_owner) is ActiveBuildOwnerInputs else None

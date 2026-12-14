@@ -13,6 +13,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -210,3 +211,59 @@ def approval_matches_target(
         and approval.target_wheel_sha256 == wheel_sha256
         and approval.target_record_sha256 == record_sha256
     )
+
+
+@dataclass(frozen=True, slots=True)
+class LocalApprovedUpdateExecution:
+    """B3-bound executor port for the EXISTING SelfUpdateManager job machine.
+
+    Default ABSENT. Merely providing callbacks cannot qualify local release
+    identity: B2 re-reads the pinned root grant and exact active B1 proof.
+    Installation and rollback probes must be supplied by the B3 first-party
+    lifecycle hook before the manager advertises readiness. Original Fabric
+    candidate and A7 reader ports are unchanged.
+    """
+
+    active_release_reader: Callable[[], LocalReleaseProof | None]
+    installer_preflight: Callable[[], bool]
+    rollback_preflight: Callable[[], bool]
+    execute_approved_update: Callable[[LocalReleaseApproval, str], bool]
+    approval_path: Path = LOCAL_APPROVAL_PATH
+
+    def __post_init__(self) -> None:
+        if (
+            not callable(self.active_release_reader)
+            or not callable(self.installer_preflight)
+            or not callable(self.rollback_preflight)
+            or not callable(self.execute_approved_update)
+            or not isinstance(self.approval_path, Path)
+            or not self.approval_path.is_absolute()
+        ):
+            raise ValueError("local approved update binding invalid")
+
+    def qualified_approval(
+        self,
+    ) -> tuple[LocalReleaseProof, LocalReleaseApproval] | None:
+        try:
+            proof = self.active_release_reader()
+            grant = read_local_release_approval(self.approval_path)
+            if not approval_matches_active(grant, proof):
+                return None
+            return proof, grant
+        except (OSError, RuntimeError, TypeError, ValueError, LookupError, AttributeError):
+            return None
+
+    def preflight(self) -> tuple[LocalReleaseProof, LocalReleaseApproval] | None:
+        """All four local gate inputs must be true before READY or start()."""
+        qualified = self.qualified_approval()
+        if qualified is None:
+            return None
+        try:
+            if (
+                self.installer_preflight() is not True
+                or self.rollback_preflight() is not True
+            ):
+                return None
+        except (OSError, RuntimeError, TypeError, ValueError, LookupError, AttributeError):
+            return None
+        return qualified

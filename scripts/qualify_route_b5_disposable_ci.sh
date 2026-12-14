@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable GitHub-hosted CI ONLY: two genuine user-systemd B5 updates.
+# Disposable CI: two automatic successes plus independent broken rollback.
 set -Eeuo pipefail
 if [[ "$GITHUB_ACTIONS" != true || "$RUNNER_ENVIRONMENT" != github-hosted ||
       "$RUNNER_MCP_B5_CI_ONLY" != 1 || "$(id -u)" == 0 ||
@@ -65,17 +65,19 @@ git -C "$root/candidate-sources/edit" config user.email disposable@example.inval
 git -C "$root/candidate-sources/edit" config user.name 'Disposable B5 qualification'
 
 create_candidate() {
-  local scenario="$1" work="$root/candidate-sources/edit"
-  git -C "$work" checkout -q --detach "$base_sha"
-  python - "$work" "$scenario" <<'PY_EDIT'
+  local scenario="$1" from_version="$2" to_version="$3" from_commit="$4"
+  local work="$root/candidate-sources/edit"
+  git -C "$work" checkout -q --detach "$from_commit"
+  python - "$work" "$scenario" "$from_version" "$to_version" <<'PY_EDIT'
 from pathlib import Path
 import sys
 repo, scenario = Path(sys.argv[1]), sys.argv[2]
+from_version, to_version = sys.argv[3:]
 for name in ("pyproject.toml", "server.json", "glama.json", "src/runner_mcp/__init__.py"):
     path = repo / name
     text = path.read_text()
-    assert "0.1.249" in text
-    path.write_text(text.replace("0.1.249", "0.1.250"))
+    assert from_version in text
+    path.write_text(text.replace(from_version, to_version))
 if scenario == "broken":
     path = repo / "src/runner_mcp/cli.py"
     source = path.read_text()
@@ -90,7 +92,7 @@ if scenario == "broken":
     path.write_text(source)
 PY_EDIT
   git -C "$work" add -A
-  git -C "$work" -c commit.gpgsign=false commit -qm "ci-only $scenario .250 candidate"
+  git -C "$work" -c commit.gpgsign=false commit -qm "ci-only $scenario $to_version candidate"
   local sha
   sha="$(git -C "$work" rev-parse HEAD)"
   # A ref cannot point at a commit object absent from the bare remote!
@@ -181,6 +183,7 @@ UNIT_DROP
   cp "$drop" "$dir/original-dropin"
   chmod 0600 "$drop"
   cat > "$starter" <<UNIT_STARTER
+# runner-mcp-local-starter-v1
 [Unit]
 Description=Disposable independent Runner MCP local update starter
 [Service]
@@ -220,7 +223,8 @@ UNIT_TIMER
 }
 
 stage_approval() {
-  local scenario="$1" cfg="$2" commit="$3" operation="$4"
+  local scenario="$1" cfg="$2" old="$3" commit="$4" operation="$5"
+  local from_version="$6" to_version="$7"
   local wheel stage
   wheel="$(find "$root/$scenario-wheel" -name '*.whl' -print -quit)"
   stage="$cfg/self-update-install-artifacts/$operation/target"
@@ -228,21 +232,21 @@ stage_approval() {
   chmod 0700 "$cfg/self-update-install-artifacts/$operation" "$stage"
   cp -- "$wheel" "$stage/"
   chmod 0600 "$stage"/*.whl
-  python - "$cfg" "$base_sha" "$commit" "$wheel" "$operation" "$root/approval.json" <<'PY_GRANT'
+  python - "$cfg" "$old" "$commit" "$wheel" "$operation" "$root/approval.json" "$from_version" "$to_version" <<'PY_GRANT'
 import hashlib, json, sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from runner_mcp.local_update_approval import SCHEMA
 from runner_mcp.local_release_manifest import _wheel_record_digest
-cfg, old, target, wheel, operation, output = sys.argv[1:]
+cfg, old, target, wheel, operation, output, from_version, to_version = sys.argv[1:]
 wheel = Path(wheel)
 baseline = json.loads((Path(cfg).parent / "releases" / old / "release-manifest.json").read_text())
 doc = {
     "schema": SCHEMA, "project": "runner-mcp", "operation_id": operation,
-    "source_commit": old, "source_version": "0.1.249",
+    "source_commit": old, "source_version": from_version,
     "source_wheel_sha256": baseline["wheel_sha256"],
     "source_record_sha256": baseline["record_sha256"],
-    "target_commit": target, "target_version": "0.1.250",
+    "target_commit": target, "target_version": to_version,
     "target_wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
     "target_record_sha256": _wheel_record_digest(wheel),
     "risk_level": "low",
@@ -343,6 +347,29 @@ print("B5_DISPOSABLE_LOADED_PROOF=PASS " + version + " " + commit[:12])
 PY_LIVE
 }
 
+
+verify_starter_binding() {
+  local cfg="$1" sha="$2" ver="$3"
+  local release="$(dirname "$cfg")/releases/$sha/venv/bin/python"
+  local expected="ExecStart=$release -m runner_mcp.cli --config-dir $cfg local-update-once"
+  grep -Fqx "$expected" "$starter"
+  # Check systemd's *loaded* unit too, not only its on-disk contents.
+  systemctl --user show runner-mcp-local-update.service -p ExecStart --value |
+    grep -F -- "$release" >/dev/null
+  echo "B5_STARTER_BOUND=PASS $ver $sha"
+}
+
+wait_starter_idle() {
+  local state
+  for i in {1..30}; do
+    state="$(systemctl --user show runner-mcp-local-update.service -p ActiveState --value)"
+    if [[ "$state" == inactive ]]; then return 0; fi
+    sleep 1
+  done
+  echo 'B5_STARTER_IDLE=FAIL' >&2
+  return 1
+}
+
 run_case() {
   local scenario="$1" commit="$2" op cfg terminal receipt old_pid new_pid
   op="$(python -c 'import secrets; print(secrets.token_hex(16))')"
@@ -353,7 +380,7 @@ run_case() {
   verify_live_status "$cfg" "$base_sha" "0.1.249"
   old_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"
   test "$old_pid" -gt 1
-  stage_approval "$scenario" "$cfg" "$commit" "$op"
+  stage_approval "$scenario" "$cfg" "$base_sha" "$commit" "$op" "0.1.249" "0.1.250"
   # This is a genuine timer firing: NO direct invocation of local-update-once.
   systemctl --user enable --now runner-mcp-local-update.timer >/dev/null
   receipt="$cfg/self-update-jobs/$op.json"
@@ -445,7 +472,41 @@ cfg, commit = Path(sys.argv[1]), sys.argv[2]
 assert json.loads((cfg / "self-update-state.json").read_text())["commit"] == commit
 assert (cfg.parent / "releases" / commit / "release-manifest.json").is_file()
 PY_GOOD
+    wait_starter_idle
+    verify_starter_binding "$cfg" "$commit" "0.1.250"
     echo 'B5_REAL_SYSTEMD_GOOD_0249_TO_0250=PASS'
+    # A *second* timer-owned real update, from the newly active .250
+    # executable, to a different owner-granted .251 candidate.
+    local next second_op second_receipt second_terminal
+    next="$(create_candidate next "0.1.250" "0.1.251" "$commit")"
+    test "$(git -C "$root/origin.git" rev-parse "$next^")" = "$commit"
+    second_op="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+    stage_approval next "$cfg" "$commit" "$next" "$second_op" "0.1.250" "0.1.251"
+    second_receipt="$cfg/self-update-jobs/$second_op.json"
+    second_terminal=""
+    for i in {1..300}; do
+      if [[ -f "$second_receipt" ]]; then
+        second_terminal="$(python - "$second_receipt" <<'PY_SECOND'
+import json,sys
+print(json.load(open(sys.argv[1])).get("state",""))
+PY_SECOND
+)"
+        case "$second_terminal" in completed|failed) break ;; esac
+      fi
+      sleep 2
+    done
+    test "$second_terminal" = completed
+    verify_live_status "$cfg" "$next" "0.1.251"
+    test "$(python - "$cfg" <<'PY_NEXT'
+import json,sys
+from pathlib import Path
+print(json.loads((Path(sys.argv[1]) / "self-update-state.json").read_text())["commit"])
+PY_NEXT
+)" = "$next"
+    test -f "$root/good/releases/$next/release-manifest.json"
+    wait_starter_idle
+    verify_starter_binding "$cfg" "$next" "0.1.251"
+    echo 'B5_REAL_SYSTEMD_SECOND_0250_TO_0251=PASS'
   else
     test "$terminal" = failed
     verify_live_status "$cfg" "$base_sha" "0.1.249"
@@ -457,6 +518,8 @@ PY_BAD
 )" = "$base_sha"
     test "$(git -C "$root/$scenario/src/runner-mcp" rev-parse HEAD)" = "$base_sha"
     cmp -s "$drop" "$root/$scenario/original-dropin"
+    wait_starter_idle
+    verify_starter_binding "$cfg" "$base_sha" "0.1.249"
     echo 'B5_REAL_SYSTEMD_BROKEN_0250_ROLLBACK_0249=PASS'
   fi
   systemctl --user disable --now runner-mcp-local-update.timer >/dev/null
@@ -466,8 +529,8 @@ PY_BAD
   sudo rm -f -- "$grant"
   sudo rmdir "$owner"
 }
-good="$(create_candidate good)"
+good="$(create_candidate good "0.1.249" "0.1.250" "$base_sha")"
 run_case good "$good"
-bad="$(create_candidate broken)"
+bad="$(create_candidate broken "0.1.249" "0.1.250" "$base_sha")"
 run_case broken "$bad"
-echo 'B5_DISPOSABLE_SYSTEMD_TWO_CASE_GATE=PASS'
+echo 'B5_DISPOSABLE_SYSTEMD_THREE_TRANSITION_GATE=PASS'

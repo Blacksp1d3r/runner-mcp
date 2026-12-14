@@ -73,6 +73,7 @@ def _observed(
 
 
 def test_local_cutover_requires_independent_existing_supervisor(tmp_path, monkeypatch):
+    monkeypatch.setattr(effect, "independent_from_server", lambda _pid: False)
     prior, target, unit, config, artifacts = _paths(tmp_path)
     prepared = effect.PreparedLocalRelease(
         root=target, version="0.1.250", commit=TARGET,

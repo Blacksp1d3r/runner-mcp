@@ -194,6 +194,10 @@ UNIT_TIMER
   # READY describes a REAL pre-existing scheduled oneshot; no candidate
   # grant is needed. The timer may fire harmlessly with no approval.
   systemctl --user enable --now runner-mcp-local-update.timer >/dev/null
+  # The root-controlled authorization directory is a readiness prerequisite,
+  # but the next-version approval FILE must still be absent until B5 starts.
+  sudo install -d -o 0 -g "$(id -g)" -m 0750 "$owner"
+  test ! -e "$grant"
   for i in {1..30}; do
     if curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null; then break; fi
     sleep 1
@@ -309,6 +313,17 @@ print('B5_B1_DIAG=' + repr({
     print("B5_DIAG_PROCESS_RETURN=" + str(done.returncode), flush=True)
 assert status.get("local_release_manifest_verified") is True, "manifest not observed"
 assert status.get("active_artifact_revision") == commit, "loaded commit differs"
+if status.get("self_update_ready") is not True:
+    fields = ("self_update_ready", "local_update_binding_registered",
+              "local_update_capability_verified", "local_update_approval_verified",
+              "local_update_installer_and_rollback_ready",
+              "source_baseline_aligned", "runtime_activation_aligned",
+              "managed_server_supervisor_ready", "candidate_owner_admission_required",
+              "pending_restart_count", "install_recovery_pending",
+              "self_update_history_last_installed_commit")
+    print("B5_DISPOSABLE_READY_DIAGNOSTIC=" + str({
+        name: status.get(name) for name in fields
+    }), flush=True)
 assert status.get("self_update_ready") is True, "autonomous updater not ready"
 print("B5_DISPOSABLE_LOADED_PROOF=PASS " + version + " " + commit[:12])
 PY_LIVE

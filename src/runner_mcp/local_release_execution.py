@@ -444,11 +444,25 @@ def run_independent_local_update(
                 raise LocalCutoverError("dependency change cannot self-update")
             manager._wait_for_profile("lint")
             manager._wait_for_profile("unit")
-            wheel = manager._package_installer.build_wheel(
-                source_root=source_root,
-                job_id=approval.operation_id,
-                label="target",
+            # Reuse the already staged CI/owner wheel when present. Its
+            # original bytes are checked against the exact root-issued grant
+            # below; rebuilding would not necessarily reproduce the CI SHA.
+            # When no owner-staged target exists, retain the previous local
+            # build behavior, still denying a different SHA/RECORD.
+            stage_root = (
+                manager._package_installer.artifacts_root
+                / approval.operation_id / "target"
             )
+            if stage_root.exists() or stage_root.is_symlink():
+                wheel = manager._package_installer.staged_wheel(
+                    job_id=approval.operation_id, label="target",
+                )
+            else:
+                wheel = manager._package_installer.build_wheel(
+                    source_root=source_root,
+                    job_id=approval.operation_id,
+                    label="target",
+                )
             if clean_head(source_root)["commit"] != approval.target_commit:
                 raise LocalCutoverError("local candidate source changed during build")
             # Verify the exact root-issued pin BEFORE creating a new slot.

@@ -408,6 +408,18 @@ for meta in sorted(jobs.glob("*.json"))[:20]:
         r"E   (?:AssertionError|AttributeError|TypeError|ValueError|RuntimeError|LocalRecoveryError):)",
         line)]
     print("B5_CI_UNIT_FAILING_TESTS=" + repr(safe[:12]), flush=True)
+    # The TestRunner has already scrubbed credential values and private
+    # paths. A second bounded filter removes any remaining absolute paths.
+    # This is CI-only: no real customer, host, or user data is in the fixture.
+    relevant = [line for line in lines if (
+        line.lstrip().startswith(("E ", "E\t", ">", "FAILED ", "Failed:"))
+        or "LocalRecoveryError" in line or "AssertionError" in line
+    )]
+    def public(line):
+        line = re.sub(r"/(?:home|tmp|run|var|etc)/[^\\s]+", "<masked>", line)
+        return line[:190]
+    print("B5_CI_UNIT_FAILURE_DETAILS=" + repr(
+        [public(line) for line in relevant[-30:]]), flush=True)
 PY_DIAG
   fi
   new_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"

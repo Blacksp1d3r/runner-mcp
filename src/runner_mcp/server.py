@@ -4539,11 +4539,24 @@ def create_app(
             utc_timestamp(),
         )
     )
-    safety_guard = OperatorSafetyGuard(
-        stop_file=settings.operator_stop_file,
-        retention=settings.retention_policy,
-        retention_confirmed=settings.retention_confirmed,
-    )
+    if local_update_enabled:
+        # The independent timer owns a short-lived cross-process HOLD.
+        # Only the SERVING MCP rejects NEW mutating requests; the isolated
+        # timer's own approved tests and native rollback remain operational.
+        from .local_update_admission import LocalUpdateAdmissionSafetyGuard
+
+        safety_guard = LocalUpdateAdmissionSafetyGuard(
+            stop_file=settings.operator_stop_file,
+            retention=settings.retention_policy,
+            retention_confirmed=settings.retention_confirmed,
+            config_dir=settings.projects_config.parent,
+        )
+    else:
+        safety_guard = OperatorSafetyGuard(
+            stop_file=settings.operator_stop_file,
+            retention=settings.retention_policy,
+            retention_confirmed=settings.retention_confirmed,
+        )
     mcp = build_mcp(
         settings,
         registry,

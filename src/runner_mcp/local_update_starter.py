@@ -36,6 +36,10 @@ from .local_update_approval import (
     LocalReleaseApproval,
     read_local_release_approval,
 )
+from .local_update_admission import (
+    clear_recovered_admission_hold,
+    local_update_admission_hold,
+)
 from .local_update_hooks import ExistingUpdateHooks, run_coordinated_local_update
 from .local_update_interrupted_recovery import recover_interrupted_local_cutover
 from .local_update_telemetry import (
@@ -345,6 +349,8 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
         confirm_old=lambda prior: _confirm_restored_local_service(config_dir, prior),
     )
     if recovered:
+        if not clear_recovered_admission_hold(config_dir):
+            raise LocalCutoverError("recovered timer admission hold could not clear")
         return False  # do not run a new installation in a recovery tick
     grant = read_local_release_approval()
     if grant is None:
@@ -416,7 +422,9 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
             pulse=lambda phase, candidate: _pulse_for(
                 phase, candidate, config_dir=config_dir, risk=risk,
             ),
-            hold_new_jobs=lambda: manager.tests.project_source_guard("runner-mcp"),
+            hold_new_jobs=lambda: local_update_admission_hold(
+                config_dir, granted.operation_id,
+            ),
             execute_independent=native,
             coordinators=coordinators,
         )

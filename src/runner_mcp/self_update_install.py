@@ -914,6 +914,33 @@ class SelfUpdatePackageInstaller:
         if completed.returncode != 0:
             raise PackageInstallError("Runner MCP installed runtime verification failed")
 
+    def publish_release_manifest(
+        self, *, release_root: Path, source_revision: str,
+        wheel: Path, installed_package: Path, expected_wheel_sha256: str,
+    ) -> str:
+        """B1 per-release installer finalization after verifying the target venv.
+
+        The old in-place installer does NOT call this automatically: B2 will
+        connect it to a new release slot before activation. In particular,
+        never overwrite a .245 manifest while installing a .246 wheel.
+        Manual bootstrap releases use this same routine with their pinned
+        offline CI wheel. No owner/A7/F35 port is required by this local gate.
+        """
+        if self.python_executable != release_root / "venv" / "bin" / "python":
+            raise PackageInstallError("Release interpreter does not match target slot")
+        from .local_release_manifest import (
+            LocalReleaseManifestError,
+            publish_release_manifest,
+        )
+        try:
+            return publish_release_manifest(
+                release_root=release_root, source_revision=source_revision,
+                wheel=wheel, installed_package=installed_package,
+                expected_wheel_sha256=expected_wheel_sha256,
+            )
+        except LocalReleaseManifestError as exc:
+            raise PackageInstallError("Release manifest could not be published") from exc
+
     def pending_transaction(self) -> dict[str, Any] | None:
         return _read_transaction_path(self.transaction_path)
 

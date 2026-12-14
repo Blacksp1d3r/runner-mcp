@@ -187,6 +187,7 @@ from .known_project_catalog import (
 from .known_project_catalog import (
     register_known_project as register_known_project_binding,
 )
+from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
 from .migration_jobs import MigrationJobError, MigrationJobRunner
 from .migration_planning import (
     async_migration_approval_material,
@@ -554,6 +555,7 @@ def build_mcp(
     build_identity_provider: Callable[[], BuildIdentity] | None = None,
     self_update_retain_installed_provenance: bool = False,
     active_build_provenance_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
+    local_release_provider: Callable[[], LocalReleaseProof | None] | None = None,
     original_serving_wheel_path: Path | None = None,
     serving_epoch: ServingInstanceEpoch | None = None,
     tunnel_expected: bool = False,
@@ -1029,6 +1031,34 @@ def build_mcp(
         # serving epoch as build_identity. A random build identity provider,
         # manager state, last self-update commit or version equality is not
         # sufficient for this verified bit. Absent owner keeps historical DENY.
+        # Local installer manifest is a same-process release witness, not the
+        # separate authenticated original owner/host attestation.
+        local_release = None
+        if local_release_provider is not None:
+            try:
+                local_release = local_release_provider()
+            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+                local_release = None
+        safe["local_release_manifest_verified"] = False
+        safe["active_release_manifest_sha256"] = None
+        if (
+            type(local_release) is LocalReleaseProof and measured
+            and local_release.serving_epoch == serving_epoch.value()
+            and local_release.build_version == _loaded_package_version == package
+            and local_release.selected_loaded_code_sha256 == local.get("loadedCodeObjectDigest")
+        ):
+            safe.update({
+                "local_release_manifest_verified": True,
+                "active_release_manifest_sha256": local_release.manifest_sha256,
+                "active_artifact_revision": local_release.source_revision,
+                "active_artifact_digest": local_release.artifact_digest,
+                "active_runtime_revision": local_release.source_revision,
+                "runtime_activation_aligned": (
+                    local_release.source_revision == result.get("self_update_history_last_installed_commit")
+                ),
+                "loaded_module_wheel_identity_verified": True,
+                "selected_loaded_code_wheel_verified": True,
+            })
         qualified = None
         if active_build_provenance_provider is not None:
             try:
@@ -4407,6 +4437,15 @@ def create_app(
     # never inferred from environment, historical state or caller-supplied SHA.
     serving_epoch = ServingInstanceEpoch()
 
+    def local_serving_release() -> LocalReleaseProof | None:
+        if identity is None:
+            return None
+        return observe_local_serving_release(
+            loaded_version=package_version,
+            serving_epoch=serving_epoch.value(),
+            installed_package=Path(__file__).parent,
+        )
+
     def qualified_active_build() -> QualifiedActiveBuild | None:
         if identity is None:
             return None
@@ -4425,7 +4464,18 @@ def create_app(
         )
         qualified = qualified_active_build()
         if qualified is None:
-            return basic
+            local = local_serving_release()
+            if local is None:
+                return basic
+            return BuildIdentity(
+                component_id=basic.component_id,
+                build_version=basic.build_version,
+                source_revision=local.source_revision,
+                artifact_digest=local.artifact_digest,
+                protocol_min=basic.protocol_min,
+                protocol_max=basic.protocol_max,
+                interface_schema_digest=basic.interface_schema_digest,
+            )
         # Preserve existing MCP protocol/interface fields verbatim; only a
         # completely qualified CURRENT serving build receives these two IDs.
         return BuildIdentity(
@@ -4483,6 +4533,7 @@ def create_app(
             type(active_build_owner) is ActiveBuildOwnerInputs
         ),
         active_build_provenance_provider=qualified_active_build,
+        local_release_provider=local_serving_release,
         original_serving_wheel_path=(
             active_build_owner.wheel
             if type(active_build_owner) is ActiveBuildOwnerInputs else None

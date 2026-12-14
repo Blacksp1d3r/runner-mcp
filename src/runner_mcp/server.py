@@ -532,6 +532,37 @@ def _register_original_owner_finalizer(
         raise ValueError("Original owner finalization registration unconfirmed")
 
 
+def _local_manifest_activation_readback(
+    manager_status: Mapping[str, object], proof: LocalReleaseProof,
+) -> dict[str, object]:
+    """Promote a qualified *loaded* manifest against the raw manager state.
+
+    fail_closed_runtime_provenance() intentionally renames historical commit
+    fields only in the public copy. The private manager dictionary still uses
+    last_installed_commit. Never look for the prefixed field in that raw dict,
+    or a genuine active release will be wrongly marked unaligned.
+    """
+    recorded = manager_status.get("last_installed_commit")
+    aligned = type(recorded) is str and recorded == proof.source_revision
+    return {
+        "local_release_manifest_verified": True,
+        "active_release_manifest_sha256": proof.manifest_sha256,
+        "active_artifact_revision": proof.source_revision,
+        "active_artifact_digest": proof.artifact_digest,
+        "active_runtime_revision": proof.source_revision,
+        "runtime_activation_aligned": aligned,
+        "loaded_module_wheel_identity_verified": True,
+        "selected_loaded_code_wheel_verified": True,
+        "self_update_ready": (
+            aligned
+            and manager_status.get("self_update_ready") is True
+            and manager_status.get("local_update_binding_registered") is True
+            and manager_status.get("local_update_capability_verified") is True
+            and manager_status.get("local_update_installer_and_rollback_ready") is True
+        ),
+    }
+
+
 def build_mcp(
     settings: Settings,
     registry: ProjectRegistry,
@@ -1125,29 +1156,9 @@ def build_mcp(
             and local_release.build_version == _loaded_package_version == package
             and local_release.selected_loaded_code_sha256 == local.get("loadedCodeObjectDigest")
         ):
-            safe.update({
-                "local_release_manifest_verified": True,
-                "active_release_manifest_sha256": local_release.manifest_sha256,
-                "active_artifact_revision": local_release.source_revision,
-                "active_artifact_digest": local_release.artifact_digest,
-                "active_runtime_revision": local_release.source_revision,
-                "runtime_activation_aligned": (
-                    local_release.source_revision == result.get("self_update_history_last_installed_commit")
-                ),
-                "loaded_module_wheel_identity_verified": True,
-                "selected_loaded_code_wheel_verified": True,
-                # Unlike original independent owner attestation, this is a
-                # local-only readiness claim, and requires the actual manager
-                # to have root-approved installer+recovery capabilities.
-                "self_update_ready": (
-                    result.get("self_update_ready") is True
-                    and result.get("local_update_binding_registered") is True
-                    and result.get("local_update_capability_verified") is True
-                    and result.get("local_update_installer_and_rollback_ready") is True
-                    and local_release.source_revision
-                    == result.get("self_update_history_last_installed_commit")
-                ),
-            })
+            # B1 verified all wheel/RECORD, imported-code, process-generation
+            # and serving-epoch prerequisites before this promotion.
+            safe.update(_local_manifest_activation_readback(result, local_release))
         qualified = None
         if active_build_provenance_provider is not None:
             try:

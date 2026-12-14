@@ -167,7 +167,7 @@ def test_interrupted_old_job_recovers_from_existing_b2_snapshot(tmp_path, monkey
     )
     from runner_mcp import cli
     monkeypatch.setattr(cli, "_local_self_update_manager", lambda _: manager)
-    monkeypatch.setattr("runner_mcp.source_control.clean_head",
+    monkeypatch.setattr(interrupted, "clean_head",
                         lambda _: {"commit": previous})
     assert interrupted.recover_interrupted_local_cutover(
         cfg, confirm_old=lambda _: True,

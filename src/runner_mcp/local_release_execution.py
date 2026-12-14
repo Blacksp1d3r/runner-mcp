@@ -285,6 +285,7 @@ def activate_or_rollback(
     previous_slot: Path, prepared: PreparedLocalRelease,
     config_dir: Path, artifacts_root: Path, unit_dropin: Path,
     previous_service: LocalServiceReadback, read_active: Callable[[], LocalServiceReadback],
+    read_restored: Callable[[], LocalServiceReadback],
     commit_after_health: Callable[[], None],
     systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
 ) -> bool:
@@ -310,7 +311,8 @@ def activate_or_rollback(
         or not independent_from_server(previous_service.pid)
     ):
         raise LocalCutoverError("independent local update authority not established")
-    if not callable(read_active) or not callable(systemd) or not callable(commit_after_health):
+    if (not callable(read_active) or not callable(read_restored)
+            or not callable(systemd) or not callable(commit_after_health)):
         raise LocalCutoverError("local activation/health callbacks missing")
     recovery = prepare_local_recovery(
         artifacts_root=artifacts_root, operation_id=approval.operation_id,
@@ -326,7 +328,9 @@ def activate_or_rollback(
         systemd(("restart", _SERVICE))
 
     def restored(proof: LocalReleaseProof) -> bool:
-        snapshot = read_active()
+        # The target-only reader cannot attest the restored OLD release.
+        # An independent caller supplies the original, exactly pinned reader.
+        snapshot = read_restored()
         return (
             type(snapshot) is LocalServiceReadback
             and snapshot.pid != previous_service.pid
@@ -385,6 +389,7 @@ def run_independent_local_update(
     previous_proof: LocalReleaseProof, previous_service: LocalServiceReadback,
     previous_slot: Path, unit_dropin: Path,
     read_active: Callable[[], LocalServiceReadback],
+    read_restored: Callable[[], LocalServiceReadback],
     systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
     admission_guard_held: bool = False,
 ) -> bool:
@@ -499,8 +504,8 @@ def run_independent_local_update(
                 config_dir=manager.config_dir,
                 artifacts_root=manager._package_installer.artifacts_root,
                 unit_dropin=unit_dropin, previous_service=previous_service,
-                read_active=read_active, commit_after_health=commit_verified_target,
-                systemd=systemd,
+                read_active=read_active, read_restored=read_restored,
+                commit_after_health=commit_verified_target, systemd=systemd,
             )
     except LocalNativeJobAmbiguous:
         # Do not race a possibly live user-systemd manager operation with

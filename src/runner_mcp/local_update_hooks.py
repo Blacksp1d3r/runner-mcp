@@ -86,10 +86,21 @@ def run_coordinated_local_update(
                     raise HookedLocalUpdateDenied(
                         "independent local update did not verify loaded target"
                     )
-                outbox.append(pulse("done", approval))
+                # A committed update must never be downgraded by an offline
+                # telemetry outbox, transient pulse failure or audit callback.
+                try:
+                    outbox.append(pulse("done", approval))
+                except Exception:
+                    pass  # telemetry is not install/rollback authority
                 return True
             finally:
-                hooks.action_after(operation, target, complete)
+                if complete:
+                    try:
+                        hooks.action_after(operation, target, True)
+                    except Exception:
+                        pass  # preserve durable verified installation
+                else:
+                    hooks.action_after(operation, target, False)
     except (RuntimeError, ValueError, OSError):
         # A committed target is not a failed installation merely because
         # Fabric reporting was interrupted. The retained intent can be
@@ -98,4 +109,10 @@ def run_coordinated_local_update(
             outbox.append(pulse("failed", approval))
         raise
     finally:
-        hooks.task_end(operation, target, complete)
+        if complete:
+            try:
+                hooks.task_end(operation, target, True)
+            except Exception:
+                pass  # audit delivery cannot rewrite the native outcome
+        else:
+            hooks.task_end(operation, target, False)

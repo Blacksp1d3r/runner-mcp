@@ -116,3 +116,47 @@ def test_protected_hold_never_enters_native_execution(tmp_path):
     assert "FORBIDDEN" not in calls
     assert [v["phase"] for v in outbox._read()] == ["intent", "failed"]
     assert calls[-1] == "taak.einde"
+
+
+@pytest.mark.parametrize("failure", ["done-pulse", "done-buffer", "action-after", "task-end"])
+def test_committed_native_update_cannot_be_failed_by_telemetry(
+    tmp_path, monkeypatch, failure,
+):
+    from runner_mcp.local_update_telemetry import LocalPulseOutbox
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    outbox = LocalPulseOutbox(root)
+    original_append = outbox.append
+    called = []
+
+    def append(value):
+        if failure == "done-buffer" and value.phase == "done":
+            raise RuntimeError("offline reporting buffer")
+        return original_append(value)
+
+    monkeypatch.setattr(outbox, "append", append)
+
+    def report(phase, _approval):
+        if failure == "done-pulse" and phase == "done":
+            raise RuntimeError("offline reporting source")
+        return _pulse(phase, operation=OP)
+
+    def post_hook(phase):
+        if failure == phase:
+            raise RuntimeError("audit sink offline")
+
+    hooks = ExistingUpdateHooks(
+        task_start=lambda *_: None,
+        action_before=lambda *_: None,
+        action_after=lambda *_: post_hook("action-after"),
+        task_end=lambda *_: post_hook("task-end"),
+    )
+    assert run_coordinated_local_update(
+        approval=_grant(), risk=MachineRisk.EXPERIMENT,
+        hooks=hooks, outbox=outbox, pulse=report,
+        hold_new_jobs=lambda: _hold([]),
+        execute_independent=lambda *_: called.append("committed") or True,
+    )
+    assert called == ["committed"]
+    assert outbox._read()[0]["phase"] == "intent"
+    assert all(v["phase"] != "failed" for v in outbox._read())

@@ -159,6 +159,10 @@ def _recovery_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     original["unit-dropin"] = b"[Service]\nExecStart=previous\n"
     unit.write_bytes(original["unit-dropin"])
     unit.chmod(0o600)
+    starter = unit.parent.parent / "runner-mcp-local-update.service"
+    original["starter-unit"] = b"# runner-mcp-local-starter-v1\n[Service]\nExecStart=previous\n"
+    starter.write_bytes(original["starter-unit"])
+    starter.chmod(0o600)
     return root, slot, config_dir, unit, original
 
 
@@ -178,9 +182,11 @@ def test_recovery_restores_exact_preimages_and_existing_service(tmp_path, monkey
             approval=admission._decode(json.dumps(_grant()).encode(), NOW),
             config_dir=config, unit_dropin=unit,
         )
-    for key in list(original)[:-1]:
+    for key in ("projects.yml", "self-update-state.json", "self-update-compatibility.json"):
         (config / key).write_bytes(b"new")
     unit.write_bytes(b"[Service]\nExecStart=target\n")
+    starter = unit.parent.parent / "runner-mcp-local-update.service"
+    starter.write_bytes(b"# runner-mcp-local-starter-v1\n[Service]\nExecStart=target\n")
     calls = []
     assert recovery.rollback_local_release(
         recovery_root=location, operation_id="9" * 32,
@@ -189,9 +195,10 @@ def test_recovery_restores_exact_preimages_and_existing_service(tmp_path, monkey
         verify_restored_server=lambda p: p == PROOF and calls.append("health") is None,
     )
     assert calls == ["existing-systemd-restart", "health"]
-    for key in list(original)[:-1]:
+    for key in ("projects.yml", "self-update-state.json", "self-update-compatibility.json"):
         assert (config / key).read_bytes() == original[key]
     assert unit.read_bytes() == original["unit-dropin"]
+    assert starter.read_bytes() == original["starter-unit"]
     assert (location / "snapshot.json").exists()
 
 

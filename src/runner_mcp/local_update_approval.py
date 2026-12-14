@@ -213,6 +213,33 @@ def approval_matches_target(
     )
 
 
+
+
+@dataclass(frozen=True, slots=True)
+class LocalExecutionReadback:
+    """B3 durable result from current local systemd + health/ACK hook.
+
+    A successful callback alone is NOT sufficient. B3 must independently
+    verify its actual restart generation and job journal before returning.
+    B2 checks the exact job/commit and all terminal evidence bits.
+    """
+
+    operation_id: str
+    target_commit: str
+    activation_verified: bool
+    health_verified: bool
+    durable_ack_verified: bool
+
+    def matches(self, approval: LocalReleaseApproval, job_id: str) -> bool:
+        return (
+            type(approval) is LocalReleaseApproval
+            and job_id == approval.operation_id == self.operation_id
+            and self.target_commit == approval.target_commit
+            and self.activation_verified is True
+            and self.health_verified is True
+            and self.durable_ack_verified is True
+        )
+
 @dataclass(frozen=True, slots=True)
 class LocalApprovedUpdateExecution:
     """B3-bound executor port for the EXISTING SelfUpdateManager job machine.
@@ -227,7 +254,7 @@ class LocalApprovedUpdateExecution:
     active_release_reader: Callable[[], LocalReleaseProof | None]
     installer_preflight: Callable[[], bool]
     rollback_preflight: Callable[[], bool]
-    execute_approved_update: Callable[[LocalReleaseApproval, str], bool]
+    execute_approved_update: Callable[[LocalReleaseApproval, str], LocalExecutionReadback]
     approval_path: Path = LOCAL_APPROVAL_PATH
 
     def __post_init__(self) -> None:

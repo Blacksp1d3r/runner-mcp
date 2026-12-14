@@ -250,7 +250,7 @@ import json,sys
 print(json.load(open(sys.argv[1])).get("state",""))
 PY_STATUS
 )"
-      case "$terminal" in completed|failed|interrupted) break ;; esac
+      case "$terminal" in completed|failed) break ;; esac
     fi
     sleep 2
   done

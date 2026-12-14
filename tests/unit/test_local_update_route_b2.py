@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from types import SimpleNamespace
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,6 +14,7 @@ import pytest
 from runner_mcp import local_update_approval as admission
 from runner_mcp import local_update_recovery as recovery
 from runner_mcp.local_release_manifest import LocalReleaseProof
+from runner_mcp.self_update import SelfUpdateManager, SelfUpdateError, SelfUpdateJobState
 
 BASE = "a" * 40
 TARGET = "b" * 40
@@ -229,3 +233,132 @@ def test_previous_release_drift_prevents_snapshot(tmp_path, monkeypatch):
             previous_slot=slot, previous_proof=PROOF,
             config_dir=config, unit_dropin=unit,
         )
+
+
+def _manager_fixture(monkeypatch: pytest.MonkeyPatch):
+    grant = admission._decode(json.dumps(_grant()).encode(), NOW)
+    assert grant is not None
+    monkeypatch.setattr(admission, "read_local_release_approval", lambda *_args: grant)
+    calls = []
+    binding = admission.LocalApprovedUpdateExecution(
+        active_release_reader=lambda: PROOF,
+        installer_preflight=lambda: True,
+        rollback_preflight=lambda: True,
+        execute_approved_update=lambda g, job_id: (
+            calls.append((g, job_id)) or admission.LocalExecutionReadback(
+                operation_id=job_id, target_commit=g.target_commit,
+                activation_verified=True, health_verified=True,
+                durable_ack_verified=True,
+            )
+        ),
+    )
+    manager = object.__new__(SelfUpdateManager)
+    manager.config_dir = Path("/unused")
+    manager._lock = threading.RLock()
+    manager._jobs = {}
+    manager._active_revision_provider = lambda: BASE
+    manager._retain_activation_baseline = True
+    manager._require_authenticated_candidate_admission = True
+    manager._server_activation_scheduler = None
+    manager._original_target_approval_reader = None
+    manager._original_a7_committed_reader = None
+    manager._local_approved_execution = binding
+    manager._package_installer = SimpleNamespace(
+        commit_finalization_pending=lambda: False,
+    )
+    manager.safety = SimpleNamespace(
+        status=lambda: SimpleNamespace(stop_active=False),
+        assert_project_action_allowed=lambda *_args, **_kw: None,
+    )
+    return manager, grant, calls
+
+
+def test_generic_b2_status_can_be_ready_without_original_owner(monkeypatch):
+    manager, _grant_record, _calls = _manager_fixture(monkeypatch)
+    with (
+        mock.patch("runner_mcp.self_update.version", return_value="0.1.247"),
+        mock.patch("runner_mcp.self_update.restart_pending_count", return_value=0),
+        mock.patch.object(SelfUpdateManager, "_installed_commit", return_value=BASE),
+        mock.patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
+        mock.patch.object(SelfUpdateManager, "_project_config", return_value=object()),
+        mock.patch.object(SelfUpdateManager, "_source_baseline_status",
+                          return_value=(BASE, True)),
+        mock.patch.object(SelfUpdateManager, "_restart_preflight",
+                          return_value=(True, True, "systemd-user")),
+        mock.patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
+    ):
+        status = manager.runtime_status()
+    assert status["self_update_ready"] is True
+    assert status["local_update_approval_verified"] is True
+    assert status["local_update_installer_and_rollback_ready"] is True
+    assert status["candidate_owner_admission_required"] is False
+    assert status["original_target_owner_reader_registered"] is False
+    assert status["original_a7_committed_reader_registered"] is False
+
+
+def test_generic_local_start_uses_exact_owner_operation_id(monkeypatch):
+    manager, grant, _calls = _manager_fixture(monkeypatch)
+    config = SimpleNamespace(environment="test")
+    with (
+        mock.patch.object(SelfUpdateManager, "_project_config", return_value=config),
+        mock.patch.object(SelfUpdateManager, "_installed_commit", return_value=BASE),
+        mock.patch.object(SelfUpdateManager, "_source_baseline_status",
+                          return_value=(BASE, True)),
+        mock.patch.object(SelfUpdateManager, "_pending_install_transaction", return_value=None),
+        mock.patch.object(SelfUpdateManager, "_required_profiles_available", return_value=True),
+        mock.patch.object(SelfUpdateManager, "_restart_ready", return_value=True),
+        mock.patch.object(SelfUpdateManager, "_persist_job"),
+        mock.patch("runner_mcp.self_update.restart_pending_count", return_value=0),
+        mock.patch("runner_mcp.self_update.reconcile_stale_restart_markers"),
+        mock.patch("runner_mcp.self_update.threading.Thread") as thread,
+    ):
+        with pytest.raises(SelfUpdateError, match="root-released exact"):
+            manager.start("3" * 40)
+        assert manager._jobs == {}
+        submitted = manager.start(TARGET)
+    assert submitted["job_id"] == grant.operation_id
+    assert manager._jobs[grant.operation_id].commit == TARGET
+    thread.assert_called_once()
+    assert thread.call_args.kwargs["target"].__name__ == "_run_approved_local_job"
+
+
+def test_generic_local_worker_requires_terminal_health_and_durable_ack(monkeypatch):
+    manager, grant, calls = _manager_fixture(monkeypatch)
+    manager._jobs[grant.operation_id] = SimpleNamespace()
+    states: list[SelfUpdateJobState] = []
+    with (
+        mock.patch.object(SelfUpdateManager, "_set_job",
+                          side_effect=lambda _job_id, **kwargs: states.append(kwargs["state"])),
+        mock.patch.object(SelfUpdateManager, "_project_config",
+                          return_value=SimpleNamespace(environment="test")),
+        mock.patch.object(SelfUpdateManager, "_installed_commit", return_value=BASE),
+        mock.patch.object(SelfUpdateManager, "_source_baseline_status",
+                          return_value=(BASE, True)),
+    ):
+        manager._run_approved_local_job(grant.operation_id, grant)
+    assert states == [SelfUpdateJobState.INSTALLING, SelfUpdateJobState.COMPLETED]
+    assert calls == [(grant, grant.operation_id)]
+
+    incomplete = admission.LocalApprovedUpdateExecution(
+        active_release_reader=lambda: PROOF,
+        installer_preflight=lambda: True,
+        rollback_preflight=lambda: True,
+        execute_approved_update=lambda g, job_id: admission.LocalExecutionReadback(
+            operation_id=job_id, target_commit=g.target_commit,
+            activation_verified=True, health_verified=True,
+            durable_ack_verified=False,
+        ),
+    )
+    manager._local_approved_execution = incomplete
+    states.clear()
+    with (
+        mock.patch.object(SelfUpdateManager, "_set_job",
+                          side_effect=lambda _job_id, **kwargs: states.append(kwargs["state"])),
+        mock.patch.object(SelfUpdateManager, "_project_config",
+                          return_value=SimpleNamespace(environment="test")),
+        mock.patch.object(SelfUpdateManager, "_installed_commit", return_value=BASE),
+        mock.patch.object(SelfUpdateManager, "_source_baseline_status",
+                          return_value=(BASE, True)),
+    ):
+        manager._run_approved_local_job(grant.operation_id, grant)
+    assert states == [SelfUpdateJobState.INSTALLING, SelfUpdateJobState.FAILED]

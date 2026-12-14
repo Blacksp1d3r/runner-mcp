@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -1042,6 +1043,56 @@ def build_mcp(
                 local_release = local_release_provider()
             except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 local_release = None
+        # Disposable CI-only diagnostics. Runtime callers never receive
+        # filesystem paths or bearer details. Original B1 verification stays
+        # unchanged; no diagnostic result can promote a failed provenance bit.
+        if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+            try:
+                from .active_build_provenance import (
+                    _current_python_imports_are_installed,
+                    _installed_files_predate_process,
+                    _loaded_code_matches_installed_sources,
+                    _process_generation,
+                )
+                from .local_release_manifest import (
+                    _installed_release_root,
+                    _release_material,
+                    observe_local_serving_release,
+                )
+
+                package_dir = Path(__file__).parent
+                generation = _process_generation()
+                root = _installed_release_root(Path(sys.executable), package_dir)
+                safe["b5_disposable_provenance_check"] = {
+                    "provider_returned_proof": type(local_release) is LocalReleaseProof,
+                    "release_layout": root is not None,
+                    "disk_wheel_record_match": (
+                        root is not None and
+                        _release_material(root, package_dir, package) is not None
+                    ),
+                    "current_process_generation": generation is not None,
+                    "files_installed_before_process": (
+                        generation is not None
+                        and _installed_files_predate_process(
+                            package_dir, generation[1],
+                        )
+                    ),
+                    "imports_from_wheel": _current_python_imports_are_installed(
+                        package_dir, sys.modules,
+                    ),
+                    "loaded_code_matches_wheel": _loaded_code_matches_installed_sources(
+                        package_dir, sys.modules,
+                    ),
+                    "direct_b1_proof": observe_local_serving_release(
+                        loaded_version=_loaded_package_version,
+                        serving_epoch=serving_epoch.value(),
+                        installed_package=package_dir,
+                    ) is not None,
+                }
+            except (OSError, RuntimeError, TypeError, ValueError, LookupError):
+                safe["b5_disposable_provenance_check"] = {
+                    "diagnostic_available": False,
+                }
         safe["local_release_manifest_verified"] = False
         safe["active_release_manifest_sha256"] = None
         if (

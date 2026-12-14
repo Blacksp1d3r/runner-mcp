@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -60,9 +59,8 @@ def test_externally_corrupted_hold_is_fail_closed(tmp_path):
     marker = cfg / HOLD_NAME
     marker.symlink_to(cfg / "not-present")
     assert server.status().stop_active is True
-    with pytest.raises(RuntimeError):
-        with local_update_admission_hold(cfg, OPERATION):
-            pass
+    with pytest.raises(RuntimeError), local_update_admission_hold(cfg, OPERATION):
+        pass
 
 
 def test_crashed_hold_clears_only_with_terminal_job(tmp_path):

@@ -49,6 +49,12 @@ def run_topology_heartbeat_once(
             qualified=False,
         )
     finally:
+        if fabric_pulse is None:
+            # Optional extension stays behind the EXISTING heartbeat API.
+            # Ordinary callers and CI-injected refresh need no new argument.
+            from .local_fabric_observer import emit_current_fabric_heartbeat
+
+            fabric_pulse = emit_current_fabric_heartbeat
         # Distinct Fabric roster+event heartbeat. Its offline status may
         # NEVER disable or impersonate the AIfordable tunnel attestation.
         if fabric_pulse is not None:

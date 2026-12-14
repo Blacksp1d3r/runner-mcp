@@ -168,6 +168,7 @@ UNIT_BASE
 ExecStart=
 ExecStart=$release/venv/bin/python -m runner_mcp.cli --config-dir $cfg serve --host 127.0.0.1 --port 8000
 Environment=RUNNER_MCP_B5_CI_BROKEN=true
+Environment=RUNNER_MCP_B5_CI_DIAGNOSTIC=1
 UNIT_DROP
   cp "$drop" "$dir/original-dropin"
   chmod 0600 "$drop"
@@ -269,6 +270,8 @@ if status.get("local_release_manifest_verified") is not True:
     print("B5_DISPOSABLE_PROVENANCE_DIAGNOSTIC=" + str({
         field: status.get(field) for field in fields
     }), flush=True)
+    print("B5_DISPOSABLE_IN_PROCESS=" + str(
+        status.get("b5_disposable_provenance_check", {})), flush=True)
     # Independent disposable same-wheel process. Categorically diagnose
     # SOURCE/RECORD/code/ctime without exposing private paths or credentials.
     import subprocess

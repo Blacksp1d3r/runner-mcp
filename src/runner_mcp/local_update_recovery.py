@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .local_release_manifest import LocalReleaseProof, _release_material
+from .local_update_approval import LocalReleaseApproval, approval_matches_active
 
 _SCHEMA = "runner-mcp/local-recovery-snapshot/v1"
 _OPERATION = re.compile(r"[a-f0-9]{32}\Z")
@@ -134,7 +135,8 @@ def _verified_previous_slot(slot: Path, proof: LocalReleaseProof) -> bool:
 
 def prepare_local_recovery(
     *, artifacts_root: Path, operation_id: str, previous_slot: Path,
-    previous_proof: LocalReleaseProof, config_dir: Path, unit_dropin: Path,
+    previous_proof: LocalReleaseProof, approval: LocalReleaseApproval,
+    config_dir: Path, unit_dropin: Path,
 ) -> Path:
     """Capture immutable prior release and all four exact local preimages.
 
@@ -148,6 +150,8 @@ def prepare_local_recovery(
         or not artifacts_root.is_absolute()
         or artifacts_root.is_symlink() or not artifacts_root.is_dir()
         or not _verified_previous_slot(previous_slot, previous_proof)
+        or not approval_matches_active(approval, previous_proof)
+        or approval.operation_id != operation_id
     ):
         raise LocalRecoveryError("previous local release is not qualified")
     paths = _fixed_paths(config_dir, unit_dropin)

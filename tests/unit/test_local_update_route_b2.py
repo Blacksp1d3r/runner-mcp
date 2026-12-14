@@ -160,6 +160,7 @@ def test_recovery_restores_exact_preimages_and_existing_service(tmp_path, monkey
     location = recovery.prepare_local_recovery(
         artifacts_root=root, operation_id="9" * 32,
         previous_slot=slot, previous_proof=PROOF,
+        approval=admission._decode(json.dumps(_grant()).encode(), NOW),
         config_dir=config, unit_dropin=unit,
     )
     assert (location / "snapshot.json").is_file()
@@ -167,6 +168,7 @@ def test_recovery_restores_exact_preimages_and_existing_service(tmp_path, monkey
         recovery.prepare_local_recovery(
             artifacts_root=root, operation_id="9" * 32,
             previous_slot=slot, previous_proof=PROOF,
+            approval=admission._decode(json.dumps(_grant()).encode(), NOW),
             config_dir=config, unit_dropin=unit,
         )
     for key in list(original)[:-1]:
@@ -191,6 +193,7 @@ def test_corrupt_custody_stops_before_any_target_write(tmp_path, monkeypatch):
     location = recovery.prepare_local_recovery(
         artifacts_root=root, operation_id="9" * 32,
         previous_slot=slot, previous_proof=PROOF,
+        approval=admission._decode(json.dumps(_grant()).encode(), NOW),
         config_dir=config, unit_dropin=unit,
     )
     (location / "unit-dropin").write_bytes(b"changed")
@@ -212,6 +215,7 @@ def test_failed_health_keeps_rollback_custody(tmp_path, monkeypatch):
     location = recovery.prepare_local_recovery(
         artifacts_root=root, operation_id="9" * 32,
         previous_slot=slot, previous_proof=PROOF,
+        approval=admission._decode(json.dumps(_grant()).encode(), NOW),
         config_dir=config, unit_dropin=unit,
     )
     with pytest.raises(recovery.LocalRecoveryError, match="health"):
@@ -231,6 +235,7 @@ def test_previous_release_drift_prevents_snapshot(tmp_path, monkeypatch):
         recovery.prepare_local_recovery(
             artifacts_root=root, operation_id="9" * 32,
             previous_slot=slot, previous_proof=PROOF,
+            approval=admission._decode(json.dumps(_grant()).encode(), NOW),
             config_dir=config, unit_dropin=unit,
         )
 

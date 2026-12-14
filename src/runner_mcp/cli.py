@@ -2013,9 +2013,21 @@ def _local_self_update_manager(
 
 
 def cmd_local_update_once(args: argparse.Namespace) -> int:
-    """The F30 v9 fixed user-systemd timer/oneshot runs OUTSIDE the server."""
+    """The F30 v9 fixed user-systemd timer/oneshot runs OUTSIDE the server.
+
+    Independently shield every subprocess-created wheel/RECORD, source test,
+    recovery preimage and target release against permissive inherited systemd
+    UMask settings. This does NOT relax any B1/B2 offline byte validation.
+    """
     config_dir = _config_dir(args.config_dir)
-    result = run_local_starter_once(config_dir)
+    previous_umask = os.umask(0o077)
+    os.umask(previous_umask | 0o077)
+    try:
+        result = run_local_starter_once(config_dir)
+    finally:
+        # Keep test harnesses and other callers unaffected after completion.
+        # The real independent oneshot process exits directly after this.
+        os.umask(previous_umask)
     if result is None:
         print("LOCAL_UPDATE_STARTER=NO_APPROVED_CANDIDATE")
         return 0

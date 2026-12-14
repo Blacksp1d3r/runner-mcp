@@ -1402,6 +1402,13 @@ class SelfUpdateManager:
                 for job in self._jobs.values()
             ):
                 raise SelfUpdateError("A Runner MCP self-update is already active")
+            # A root-approved operation ID is single-use even after a
+            # completed/failed job. Persisted job files are reloaded at boot.
+            if (
+                approved_local is not None
+                and approved_local[1].operation_id in self._jobs
+            ):
+                raise SelfUpdateError("Local root-released operation already used")
             job = SelfUpdateJob(
                 job_id=(approved_local[1].operation_id if approved_local is not None else uuid4().hex),
                 commit=commit,

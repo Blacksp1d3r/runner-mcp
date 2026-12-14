@@ -39,6 +39,7 @@ cleanup() {
   rm -rf -- "$root"
 }
 trap cleanup EXIT
+trap 'printf "B5_DISPOSABLE_GATE=FAIL line=%s\n" "$LINENO" >&2' ERR
 mkdir -p "$unitdir" "$dropdir"
 sudo systemctl start "user@$(id -u).service"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -232,12 +233,45 @@ PY_GRANT
   test "$(stat -c '%u:%a' "$grant")" = 0:640
 }
 
+verify_live_status() {
+  local cfg="$1" expected_commit="$2" expected_version="$3"
+  python - "$cfg" "$expected_commit" "$expected_version" <<'PY_LIVE'
+from pathlib import Path
+import sys
+from runner_mcp.bridge_mcp_executor import LocalMCPClient, LocalMCPConfig
+from runner_mcp.onboarding import load_env_file
+cfg, commit, version = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+env = load_env_file(cfg / "runner-mcp.env")
+client = LocalMCPClient(
+    LocalMCPConfig(
+        endpoint=env["RUNNER_MCP_RESOURCE_URL"],
+        bearer_token=env["RUNNER_MCP_BEARER_TOKEN"],
+        request_timeout_seconds=8,
+    ),
+    allowed_tools=frozenset({"runtime_status"}),
+    required_tools=frozenset({"runtime_status"}),
+    client_name="runner-mcp-b5-disposable-proof",
+)
+status = client._call_tool("runtime_status", {})
+assert type(status) is dict, "runtime_status absent"
+assert status.get("version") == version, "loaded version differs"
+assert status.get("local_release_manifest_verified") is True, "manifest not observed"
+assert status.get("active_artifact_revision") == commit, "loaded commit differs"
+assert status.get("self_update_ready") is True, "autonomous updater not ready"
+print("B5_DISPOSABLE_LOADED_PROOF=PASS " + version + " " + commit[:12])
+PY_LIVE
+}
+
 run_case() {
-  local scenario="$1" commit="$2" op cfg terminal receipt
+  local scenario="$1" commit="$2" op cfg terminal receipt old_pid new_pid
   op="$(python -c 'import secrets; print(secrets.token_hex(16))')"
   echo "B5_DISPOSABLE_CASE=$scenario source=$base_sha target=$commit"
   setup_scenario "$scenario"
   cfg="$root/$scenario/private"
+  # Approval channel can be absent while the updater is already READY.
+  verify_live_status "$cfg" "$base_sha" "0.1.249"
+  old_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"
+  test "$old_pid" -gt 1
   stage_approval "$scenario" "$cfg" "$commit" "$op"
   # This is a genuine timer firing: NO direct invocation of local-update-once.
   systemctl --user enable --now runner-mcp-local-update.timer >/dev/null
@@ -255,10 +289,13 @@ PY_STATUS
     sleep 2
   done
   test -n "$terminal"
-  test "$(systemctl --user show runner-mcp.service -p MainPID --value)" -gt 1
+  new_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"
+  test "$new_pid" -gt 1
+  test "$new_pid" != "$old_pid"
   curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null
   if [[ "$scenario" == good ]]; then
     test "$terminal" = completed
+    verify_live_status "$cfg" "$commit" "0.1.250"
     python - "$cfg" "$commit" <<'PY_GOOD'
 import json, sys
 from pathlib import Path
@@ -269,6 +306,7 @@ PY_GOOD
     echo 'B5_REAL_SYSTEMD_GOOD_0249_TO_0250=PASS'
   else
     test "$terminal" = failed
+    verify_live_status "$cfg" "$base_sha" "0.1.249"
     test "$(python - "$cfg" <<'PY_BAD'
 import json,sys
 from pathlib import Path

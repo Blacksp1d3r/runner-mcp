@@ -1067,7 +1067,7 @@ def build_mcp(
                 "self_update_ready": (
                     result.get("self_update_ready") is True
                     and result.get("local_update_binding_registered") is True
-                    and result.get("local_update_approval_verified") is True
+                    and result.get("local_update_capability_verified") is True
                     and result.get("local_update_installer_and_rollback_ready") is True
                     and local_release.source_revision
                     == result.get("self_update_history_last_installed_commit")

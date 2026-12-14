@@ -215,6 +215,26 @@ def approval_matches_target(
 
 
 
+def approval_channel_available(path: Path = LOCAL_APPROVAL_PATH) -> bool:
+    """Root-owned directory ready; a candidate grant is optional until start.
+
+    If a record is present, it MUST already be valid and root-managed; a
+    malformed/symlinked/expired record is not an empty authorization channel.
+    A missing directory or root-ownership violation denies readiness.
+    """
+    if not isinstance(path, Path) or not path.is_absolute():
+        return False
+    if not _safe_owner_directory(path.parent):
+        return False
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return read_local_release_approval(path) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class LocalExecutionReadback:
     """B3 durable result from current local systemd + health/ACK hook.
@@ -280,17 +300,31 @@ class LocalApprovedUpdateExecution:
         except (OSError, RuntimeError, TypeError, ValueError, LookupError, AttributeError):
             return None
 
-    def preflight(self) -> tuple[LocalReleaseProof, LocalReleaseApproval] | None:
-        """All four local gate inputs must be true before READY or start()."""
-        qualified = self.qualified_approval()
-        if qualified is None:
-            return None
+    def capability_preflight(self) -> LocalReleaseProof | None:
+        """Capability, not permission for any target commit.
+
+        The exact target candidate may not exist when the updater becomes
+        READY. An approval is separately mandatory for start() and re-read
+        immediately before execution by the existing job manager.
+        """
         try:
+            proof = self.active_release_reader()
             if (
-                self.installer_preflight() is not True
+                type(proof) is not LocalReleaseProof
+                or not approval_channel_available(self.approval_path)
+                or self.installer_preflight() is not True
                 or self.rollback_preflight() is not True
             ):
                 return None
+            return proof
         except (OSError, RuntimeError, TypeError, ValueError, LookupError, AttributeError):
+            return None
+
+    def preflight(self) -> tuple[LocalReleaseProof, LocalReleaseApproval] | None:
+        """Candidate-specific approval, required on EACH start() / execution."""
+        qualified = self.qualified_approval()
+        if qualified is None:
+            return None
+        if self.capability_preflight() is None:
             return None
         return qualified

@@ -1148,6 +1148,28 @@ class SelfUpdateManager:
             return None, False
         return source_commit, source_commit == installed_commit
 
+    def _qualified_local_capability(self) -> object | None:
+        binding = getattr(self, "_local_approved_execution", None)
+        if binding is None:
+            return None
+        proof = binding.capability_preflight()
+        if proof is None:
+            return None
+        installed = self._installed_commit()
+        if (
+            installed is None or installed != proof.source_revision
+            or self._active_runtime_revision() != installed
+        ):
+            return None
+        try:
+            config = self._project_config()
+            _, aligned = self._source_baseline_status(config, installed)
+            if aligned is not True:
+                return None
+        except SelfUpdateError:
+            return None
+        return proof
+
     def _qualified_local_approval(
         self,
     ) -> tuple[object, LocalReleaseApproval] | None:
@@ -1253,11 +1275,12 @@ class SelfUpdateManager:
             or self._active_revision_provider is None
             or runtime_activation_aligned is True
         )
+        local_capability = self._qualified_local_capability()
         local_approval = self._qualified_local_approval()
         local_binding = getattr(self, "_local_approved_execution", None) is not None
         local_ready = (
             local_binding
-            and local_approval is not None
+            and local_capability is not None
             and last_commit is not None
             and runtime_activation_aligned is True
             and not self.safety.status().stop_active
@@ -1298,6 +1321,7 @@ class SelfUpdateManager:
             ),
             "local_update_binding_registered": local_binding,
             "local_update_approval_verified": local_approval is not None,
+            "local_update_capability_verified": local_capability is not None,
             "local_update_installer_and_rollback_ready": local_ready,
             "original_target_owner_reader_registered": (
                 self._original_target_approval_reader is not None

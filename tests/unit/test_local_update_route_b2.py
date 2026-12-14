@@ -239,6 +239,7 @@ def _manager_fixture(monkeypatch: pytest.MonkeyPatch):
     grant = admission._decode(json.dumps(_grant()).encode(), NOW)
     assert grant is not None
     monkeypatch.setattr(admission, "read_local_release_approval", lambda *_args: grant)
+    monkeypatch.setattr(admission, "approval_channel_available", lambda *_args: True)
     calls = []
     binding = admission.LocalApprovedUpdateExecution(
         active_release_reader=lambda: PROOF,
@@ -364,3 +365,24 @@ def test_generic_local_worker_requires_terminal_health_and_durable_ack(monkeypat
     ):
         manager._run_approved_local_job(grant.operation_id, grant)
     assert states == [SelfUpdateJobState.INSTALLING, SelfUpdateJobState.FAILED]
+
+
+def test_capability_ready_before_future_target_exists(tmp_path, monkeypatch):
+    """No .249 candidate is needed to advertise .248 update capability."""
+    path = _owner_file(tmp_path, monkeypatch)
+    path.unlink()
+    assert admission.approval_channel_available(path) is True
+    assert admission.read_local_release_approval(path, now=NOW) is None
+    binding = admission.LocalApprovedUpdateExecution(
+        active_release_reader=lambda: PROOF,
+        installer_preflight=lambda: True,
+        rollback_preflight=lambda: True,
+        execute_approved_update=lambda *_: None,
+        approval_path=path,
+    )
+    assert binding.capability_preflight() == PROOF
+    assert binding.preflight() is None
+    path.write_text("invalid candidate")
+    path.chmod(0o640)
+    assert admission.approval_channel_available(path) is False
+    assert binding.capability_preflight() is None

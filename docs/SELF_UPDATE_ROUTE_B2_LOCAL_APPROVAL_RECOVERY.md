@@ -49,6 +49,13 @@ baseline/source, root-controlled live approval, zero pending transaction,
 managed restart, existing test profiles, no active job, and no stop.
 Absent or stale evidence => `self_update_ready=false`, and `start` denies.
 
+Readiness describes the availability of the operator-owned *approval channel*
+and the working installer/recovery path, not authorization of a future target:
+`self_update_ready=true` may precede the existence of the .249 wheel.
+A missing candidate file in the existing root-owned directory is safe;
+a malformed candidate file is not. `start(.249)` always requires the exact
+root-issued .248→.249 grant and full commit/wheel/RECORD pins.
+
 The generic local path does not require OriginalOwnerServePort, F35, A7,
 Fabric or AF585. Those existing original-owner gates remain unchanged when
 B3's local binding is absent. None of B1/B2/B3 merges itself updates

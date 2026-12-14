@@ -1088,6 +1088,30 @@ def build_mcp(
                         serving_epoch=serving_epoch.value(),
                         installed_package=package_dir,
                     ) is not None,
+                    "module_roster_complete": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ).get("moduleRosterComplete") is True,
+                    "module_version_matches_installed": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ).get("loadedVersionMatchesInstalled") is True,
+                    "module_code_observation_complete": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ).get("loadedCodeObservationComplete") is True,
+                    "module_observation_stable": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ) == observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ),
                 }
             except (OSError, RuntimeError, TypeError, ValueError, LookupError):
                 safe["b5_disposable_provenance_check"] = {

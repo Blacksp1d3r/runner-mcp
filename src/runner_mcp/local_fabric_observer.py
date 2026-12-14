@@ -113,7 +113,7 @@ def _local_runtime_status(endpoint: str, bearer_token: str) -> dict[str, Any] | 
     try:
         client = LocalMCPClient(
             LocalMCPConfig(endpoint=endpoint, bearer_token=bearer_token,
-                           request_timeout_seconds=8),
+                           request_timeout_seconds=30),
             allowed_tools=frozenset({"runtime_status"}),
             required_tools=frozenset({"runtime_status"}),
             client_name="runner-mcp-fabric-runtime-heartbeat",

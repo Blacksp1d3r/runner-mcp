@@ -22,6 +22,11 @@ from uuid import uuid4
 
 from .active_build_provenance import QualifiedActiveBuild
 from .config import ProjectConfig, ProjectRegistry
+from .local_update_approval import (
+    LocalApprovedUpdateExecution,
+    LocalExecutionReadback,
+    LocalReleaseApproval,
+)
 from .operational_safety import ActionClass, OperatorSafetyGuard
 from .self_update_candidate_admission import (
     OriginalTargetApproval,
@@ -461,6 +466,7 @@ class SelfUpdateManager:
         original_a7_committed_reader: Callable[[], OriginalCommittedActivation] | None = None,
         original_serving_build_provider: Callable[[], QualifiedActiveBuild | None] | None = None,
         original_serving_wheel_path: Path | None = None,
+        local_approved_execution: LocalApprovedUpdateExecution | None = None,
         original_baseline_metadata_adopter: (
             Callable[[str, str, dict[str, Any]], bool] | None
         ) = None,
@@ -585,6 +591,12 @@ class SelfUpdateManager:
         ):
             raise SelfUpdateError("Original serving wheel path invalid")
         self._original_serving_wheel_path = original_serving_wheel_path
+        if (
+            local_approved_execution is not None
+            and type(local_approved_execution) is not LocalApprovedUpdateExecution
+        ):
+            raise SelfUpdateError("Generic local update execution binding invalid")
+        self._local_approved_execution = local_approved_execution
         if original_baseline_metadata_adopter is not None and not callable(
             original_baseline_metadata_adopter
         ):
@@ -1136,6 +1148,37 @@ class SelfUpdateManager:
             return None, False
         return source_commit, source_commit == installed_commit
 
+    def _qualified_local_approval(
+        self,
+    ) -> tuple[object, LocalReleaseApproval] | None:
+        """B2 never infers approval from a bool or historical self-update state.
+
+        The original F35/A7 admission still controls nonlocal calls. The B3
+        first-party lifecycle must bind real install and rollback preflights
+        before the alternative local gate can become READY.
+        """
+        binding = self._local_approved_execution
+        if binding is None:
+            return None
+        observed = binding.preflight()
+        if observed is None:
+            return None
+        proof, approval = observed
+        installed = self._installed_commit()
+        if (
+            installed is None or installed != proof.source_revision
+            or self._active_runtime_revision() != installed
+        ):
+            return None
+        try:
+            config = self._project_config()
+            _, aligned = self._source_baseline_status(config, installed)
+            if aligned is not True:
+                return None
+        except SelfUpdateError:
+            return None
+        return proof, approval
+
     def runtime_status(self) -> dict[str, Any]:
         try:
             package_version = version("aifordable-runner-mcp")
@@ -1210,6 +1253,16 @@ class SelfUpdateManager:
             or self._active_revision_provider is None
             or runtime_activation_aligned is True
         )
+        local_approval = self._qualified_local_approval()
+        local_binding = self._local_approved_execution is not None
+        local_ready = (
+            local_binding
+            and local_approval is not None
+            and last_commit is not None
+            and runtime_activation_aligned is True
+            and not self.safety.status().stop_active
+            and not any(job.state not in _TERMINAL_SELF_UPDATE_STATES for job in self._jobs.values())
+        )
 
         return {
             "version": package_version,
@@ -1222,7 +1275,8 @@ class SelfUpdateManager:
                 and pending_restarts == 0
                 and not recovery_pending
                 and (
-                    not self._require_authenticated_candidate_admission
+                    local_ready if local_binding
+                    else not self._require_authenticated_candidate_admission
                     or (
                         # A set of callable owner ports is NOT a qualified
                         # installed/serving generation. start() rejects a
@@ -1240,8 +1294,11 @@ class SelfUpdateManager:
                 )
             ),
             "candidate_owner_admission_required": (
-                self._require_authenticated_candidate_admission
+                self._require_authenticated_candidate_admission and not local_binding
             ),
+            "local_update_binding_registered": local_binding,
+            "local_update_approval_verified": local_approval is not None,
+            "local_update_installer_and_rollback_ready": local_ready,
             "original_target_owner_reader_registered": (
                 self._original_target_approval_reader is not None
             ),
@@ -1289,7 +1346,11 @@ class SelfUpdateManager:
             raise SelfUpdateError(
                 "Runner MCP self-update installation recovery is still pending"
             )
-        if self._require_authenticated_candidate_admission:
+        approved_local = self._qualified_local_approval()
+        if self._local_approved_execution is not None:
+            if approved_local is None or approved_local[1].target_commit != commit:
+                raise SelfUpdateError("Local root-released exact update unavailable")
+        elif self._require_authenticated_candidate_admission:
             if self._package_installer.commit_finalization_pending():
                 raise SelfUpdateError("Original A7 committed finalization is pending")
             if (
@@ -1342,7 +1403,7 @@ class SelfUpdateManager:
             ):
                 raise SelfUpdateError("A Runner MCP self-update is already active")
             job = SelfUpdateJob(
-                job_id=uuid4().hex,
+                job_id=(approved_local[1].operation_id if approved_local is not None else uuid4().hex),
                 commit=commit,
                 state=SelfUpdateJobState.QUEUED,
                 created_at=_utc_now(),
@@ -1351,13 +1412,61 @@ class SelfUpdateManager:
             self._persist_job(job)
 
         worker = threading.Thread(
-            target=self._run_job,
-            args=(job.job_id,),
+            target=(
+                self._run_approved_local_job
+                if approved_local is not None else self._run_job
+            ),
+            args=(
+                (job.job_id, approved_local[1])
+                if approved_local is not None else (job.job_id,)
+            ),
             name=f"runner-mcp-self-update-{job.job_id[:8]}",
             daemon=True,
         )
         worker.start()
         return job.public_dict()
+
+    def _run_approved_local_job(
+        self, job_id: str, initial_approval: LocalReleaseApproval,
+    ) -> None:
+        """Reuse the existing durable job state; B3 performs local I/O/health.
+
+        No original owner/A7 port and NO in-place pip modification of the
+        currently serving immutable release. Fail closed on ambiguous B3
+        execution; preserve the B2 per-job local rollback snapshot for retry.
+        """
+        try:
+            binding = self._local_approved_execution
+            if binding is None:
+                raise SelfUpdateError("Local update execution unavailable")
+            current = self._qualified_local_approval()
+            if current is None or current[1] != initial_approval:
+                raise SelfUpdateError("Local release approval changed before execution")
+            config = self._project_config()
+            self.safety.assert_project_action_allowed(
+                ActionClass.TEST, environment=config.environment,
+            )
+            self._set_job(
+                job_id, state=SelfUpdateJobState.INSTALLING,
+                started_at=_utc_now(), current_step="locally-approved-install",
+            )
+            result = binding.execute_approved_update(initial_approval, job_id)
+            if (
+                type(result) is not LocalExecutionReadback
+                or not result.matches(initial_approval, job_id)
+            ):
+                raise SelfUpdateError("Local activated generation/health/ACK not proven")
+            self._set_job(
+                job_id, state=SelfUpdateJobState.COMPLETED,
+                finished_at=_utc_now(), current_step=None, restart_required=False,
+            )
+        except (SelfUpdateError, RuntimeError, TypeError, ValueError, OSError):
+            self._set_job(
+                job_id, state=SelfUpdateJobState.FAILED,
+                finished_at=_utc_now(), current_step=None,
+                error_category="local_activation_or_recovery_required",
+                restart_required=True,
+            )
 
     def status(self, job_id: str) -> dict[str, Any]:
         if not SELF_UPDATE_JOB_ID_RE.fullmatch(job_id):

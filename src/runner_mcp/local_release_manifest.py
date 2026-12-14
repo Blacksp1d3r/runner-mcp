@@ -337,5 +337,7 @@ def publish_release_manifest(
         if _release_material(release_root, package, installed_version) is None:
             raise LocalReleaseManifestError("release manifest readback failed")
         return hashlib.sha256(raw).hexdigest()
+    except LocalReleaseManifestError:
+        raise
     except (OSError, ValueError, TypeError, zipfile.BadZipFile) as exc:
         raise LocalReleaseManifestError("release manifest publish failed") from exc

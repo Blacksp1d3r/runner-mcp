@@ -125,7 +125,8 @@ def test_local_runtime_proof_requires_prestart_complete_process(tmp_path, monkey
     monkeypatch.setattr(
         manifest, "observe_current_process_modules", lambda **_: valid_observation,
     )
-    monkeypatch.setattr(manifest, "_process_generation", lambda: (19, time.time_ns() + 2_000_000_000))
+    started_ns = time.time_ns() + 2_000_000_000
+    monkeypatch.setattr(manifest, "_process_generation", lambda: (19, started_ns))
     proof = manifest.observe_local_serving_release(
         loaded_version=VERSION, serving_epoch=EPOCH,
         executable=python, installed_package=package,

@@ -93,4 +93,14 @@ jobs:
         env:
           EXPECTED_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash scripts/qualify_manual_distribution_roundtrip_ci.sh --direct-241
+        run: |
+          set -euo pipefail
+          # The already-proven BOOTSTRAP-0 .241→.245 contract is intentionally
+          # pinned to .245. A later .246 candidate cannot satisfy it, and
+          # must instead pass the generic predecessor/candidate rollback above.
+          candidate="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [[ "$candidate" == "0.1.245" ]]; then
+            bash scripts/qualify_manual_distribution_roundtrip_ci.sh --direct-241
+          else
+            echo "MCP_DIRECT_241_TO_245=NOT_APPLICABLE candidate=$candidate"
+          fi

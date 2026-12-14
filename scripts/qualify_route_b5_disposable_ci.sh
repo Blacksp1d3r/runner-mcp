@@ -258,7 +258,7 @@ client = LocalMCPClient(
     LocalMCPConfig(
         endpoint=env["RUNNER_MCP_RESOURCE_URL"],
         bearer_token=env["RUNNER_MCP_BEARER_TOKEN"],
-        request_timeout_seconds=8,
+        request_timeout_seconds=30,
     ),
     allowed_tools=frozenset({"runtime_status"}),
     required_tools=frozenset({"runtime_status"}),

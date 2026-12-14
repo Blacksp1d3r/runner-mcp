@@ -325,6 +325,8 @@ def test_generic_local_start_uses_exact_owner_operation_id(monkeypatch):
             manager.start("3" * 40)
         assert manager._jobs == {}
         submitted = manager.start(TARGET)
+        # Complete the synthetic first job; only then test durable replay.
+        manager._jobs[grant.operation_id].state = SelfUpdateJobState.COMPLETED
         with pytest.raises(SelfUpdateError, match="operation already used"):
             manager.start(TARGET)
     assert submitted["job_id"] == grant.operation_id

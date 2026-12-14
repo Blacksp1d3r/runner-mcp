@@ -44,6 +44,10 @@ class LocalCutoverError(RuntimeError):
     """Update denied or operation failed; the predecessor must be preserved."""
 
 
+class LocalNativeJobAmbiguous(LocalCutoverError):
+    """systemd operation may still be running; do NOT issue another restart."""
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedLocalRelease:
     root: Path
@@ -115,6 +119,12 @@ def _invoke_systemd(
         )
         if completed.returncode != 0:
             raise LocalCutoverError("existing systemd unit operation failed")
+    except subprocess.TimeoutExpired as exc:
+        # A systemd manager job can continue after the CLIENT timed out.
+        # Restarting again would risk concurrent/overlapping generations.
+        raise LocalNativeJobAmbiguous(
+            "existing systemd job outcome ambiguous; preserve recovery for owner"
+        ) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise LocalCutoverError("existing systemd unit manager unavailable") from exc
 
@@ -347,6 +357,10 @@ def activate_or_rollback(
         # on any failure the preceding B2 snapshot restores the full pair.
         commit_after_health()
         return True
+    except LocalNativeJobAmbiguous:
+        # Rollback custody is already present; a manager job may be active.
+        # Never try a second native effect before exact manager reconciliation.
+        raise
     except (LocalCutoverError, OSError, RuntimeError, LocalRecoveryError):
         if attempted_cutover:
             try:

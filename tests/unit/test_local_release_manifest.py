@@ -163,3 +163,50 @@ def test_unknown_local_release_never_infers_history(tmp_path, monkeypatch):
     python.unlink()
     python.symlink_to(root / "venv" / "bin" / "nonexistent")
     assert manifest._installed_release_root(python, package) is None
+
+
+
+def test_local_runtime_stable_kernel_birth_survives_nanosecond_clock_drift(
+    tmp_path, monkeypatch,
+):
+    """Real CLOCK_BOOTTIME/wallclock sampling varies across same process reads.
+
+    Accept unchanged kernel /proc startticks with a slightly different
+    conservative estimate. Deny a genuinely changed kernel starttick.
+    """
+    root, package, python, wheel = _fixture(tmp_path, monkeypatch)
+    _publish(root, package, wheel)
+    monkeypatch.setattr(manifest, "_installed_files_predate_process", lambda *_: True)
+    monkeypatch.setattr(manifest, "_current_python_imports_are_installed", lambda *_: True)
+    monkeypatch.setattr(manifest, "_loaded_code_matches_installed_sources", lambda *_: True)
+    monkeypatch.setattr(
+        manifest, "observe_current_process_modules",
+        lambda **_: {
+            "loadedCodeObjectDigest": "c" * 64,
+            "loadedCodeObservationComplete": True,
+            "moduleRosterComplete": True,
+            "loadedVersionMatchesInstalled": True,
+        },
+    )
+    started_ns = time.time_ns() + 2_000_000_000
+    stable_ticks_drifting_ns = iter([
+        (19, started_ns), (19, started_ns - 15_000),
+    ])
+    monkeypatch.setattr(
+        manifest, "_process_generation", lambda: next(stable_ticks_drifting_ns),
+    )
+    assert manifest.observe_local_serving_release(
+        loaded_version=VERSION, serving_epoch=EPOCH,
+        executable=python, installed_package=package,
+    ) is not None
+
+    distinct_generation = iter([
+        (19, started_ns), (20, started_ns - 15_000),
+    ])
+    monkeypatch.setattr(
+        manifest, "_process_generation", lambda: next(distinct_generation),
+    )
+    assert manifest.observe_local_serving_release(
+        loaded_version=VERSION, serving_epoch=EPOCH,
+        executable=python, installed_package=package,
+    ) is None

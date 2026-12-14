@@ -115,6 +115,8 @@ def test_grant_rejects_non_root_owner_mode_symlink_and_insecure_parent(tmp_path,
     path.chmod(0o640)
     path.parent.chmod(0o770)
     assert admission.read_local_release_approval(path, now=NOW) is None
+    path.parent.chmod(0o600)
+    assert admission.read_local_release_approval(path, now=NOW) is None
     path.parent.chmod(0o700)
     actual = path.parent / "actual.json"
     path.rename(actual)

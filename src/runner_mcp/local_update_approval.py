@@ -128,6 +128,7 @@ def _safe_owner_directory(path: Path) -> bool:
             and info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) == 0
             and info.st_mode & stat.S_ISVTX == 0
             and not path.is_symlink()
+            and os.access(path, os.X_OK)
         )
     except OSError:
         return False

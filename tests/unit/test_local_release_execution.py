@@ -88,6 +88,7 @@ def test_local_cutover_requires_independent_existing_supervisor(tmp_path, monkey
             artifacts_root=artifacts, unit_dropin=unit,
             previous_service=_observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=111, started=5),
             read_active=lambda: _observed(TARGET, "0.1.250", prepared.manifest_sha256, pid=222, started=6),
+            read_restored=lambda: _observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=333, started=7),
             commit_after_health=lambda: None,
         )
     assert unit.read_bytes() == original
@@ -112,6 +113,9 @@ def test_cutover_commits_only_after_verified_new_process(tmp_path, monkeypatch):
         artifacts_root=artifacts, unit_dropin=unit,
         previous_service=_observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=111, started=5),
         read_active=active,
+        read_restored=lambda: events.append("old-proof-ONLY") or _observed(
+            BASE, "0.1.249", PROOF.manifest_sha256, pid=333, started=7,
+        ),
         commit_after_health=lambda: events.append("commit-metadata"),
         systemd=lambda args: events.append(args),
     )
@@ -153,6 +157,7 @@ def test_failed_new_generation_restores_old_unit_and_checks_old_health(tmp_path,
             artifacts_root=artifacts, unit_dropin=unit,
             previous_service=_observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=111, started=5),
             read_active=lambda: readings.pop(0),
+            read_restored=lambda: readings.pop(0),
             commit_after_health=lambda: events.append("commit-MUST-NOT-RUN"),
             systemd=lambda args: events.append(args),
         )

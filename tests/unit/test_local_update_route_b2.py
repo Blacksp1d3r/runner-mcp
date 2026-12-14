@@ -316,6 +316,8 @@ def test_generic_local_start_uses_exact_owner_operation_id(monkeypatch):
             manager.start("3" * 40)
         assert manager._jobs == {}
         submitted = manager.start(TARGET)
+        with pytest.raises(SelfUpdateError, match="operation already used"):
+            manager.start(TARGET)
     assert submitted["job_id"] == grant.operation_id
     assert manager._jobs[grant.operation_id].commit == TARGET
     thread.assert_called_once()

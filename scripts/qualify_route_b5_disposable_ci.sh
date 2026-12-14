@@ -89,7 +89,11 @@ PY_EDIT
   git -C "$work" -c commit.gpgsign=false commit -qm "ci-only $scenario .250 candidate"
   local sha
   sha="$(git -C "$work" rev-parse HEAD)"
-  git -C "$root/origin.git" update-ref refs/heads/main "$sha"
+  # A ref cannot point at a commit object absent from the bare remote!
+  # Push ONLY to this disposable FILE remote. Never to the real GitHub URL.
+  git -C "$work" push --quiet --force "$root/origin.git" "$sha:refs/heads/main"
+  test "$(git -C "$root/origin.git" rev-parse --verify refs/heads/main)" = "$sha"
+  git -C "$root/origin.git" cat-file -e "$sha^{commit}"
   mkdir -p "$root/$scenario-wheel"
   python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$root/$scenario-wheel" "$work" >/dev/null
   test "$(find "$root/$scenario-wheel" -maxdepth 1 -name '*.whl' | wc -l)" = 1

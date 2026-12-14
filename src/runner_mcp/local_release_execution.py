@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,9 @@ from .local_update_approval import (
 )
 from .local_update_recovery import (
     LocalRecoveryError,
+    _fsync_dir,
+    _read_regular,
+    _write_once,
     prepare_local_recovery,
     rollback_local_release,
 )
@@ -37,6 +41,8 @@ from .self_update_install import PackageInstallError, SelfUpdatePackageInstaller
 
 _SHA = re.compile(r"[a-f0-9]{40}\Z")
 _SERVICE = "runner-mcp.service"
+_STARTER_UNIT = "runner-mcp-local-update.service"
+_STARTER_MARKER = "# runner-mcp-local-starter-v1"
 _MARKER = "# runner-mcp-local-release-v1"
 
 
@@ -184,6 +190,52 @@ def _replace_dropin(
         raise LocalCutoverError("local drop-in switch failed") from exc
 
 
+
+def _replace_starter_unit(
+    unit_dropin: Path, *, old_python: Path, new_python: Path,
+) -> None:
+    """Rebind the existing independent timer to the newly loaded release.
+
+    The same B2 recovery snapshot protects this unit, drop-in and metadata.
+    """
+    starter = unit_dropin.parent.parent / _STARTER_UNIT
+    if (
+        starter.name != _STARTER_UNIT or starter.parent.name != "user"
+        or starter.is_symlink() or old_python == new_python
+        or not old_python.is_absolute() or not new_python.is_absolute()
+    ):
+        raise LocalCutoverError("local starter unit scope invalid")
+    try:
+        info = starter.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 8192
+        ):
+            raise LocalCutoverError("local starter unit owner/mode mismatch")
+        raw, mode = _read_regular(starter)
+        body = raw.decode("utf-8")
+        expected = f"ExecStart={old_python} -m runner_mcp.cli --config-dir "
+        if (
+            not body.startswith(_STARTER_MARKER + "\n")
+            or body.count("ExecStart=") != 1
+            or body.count(expected) != 1
+            or body.count(" local-update-once\n") != 1
+            or str(new_python) in body
+        ):
+            raise LocalCutoverError("local starter unit release binding mismatch")
+        changed = body.replace(
+            expected, f"ExecStart={new_python} -m runner_mcp.cli --config-dir ", 1,
+        ).encode()
+        temporary = starter.with_name(f".{starter.name}.prepared")
+        _write_once(temporary, changed, mode)
+        os.replace(temporary, starter)
+        _fsync_dir(starter.parent)
+        if _read_regular(starter)[0] != changed:
+            raise LocalCutoverError("new local starter bytes not verified")
+    except (OSError, UnicodeError, LocalRecoveryError) as exc:
+        raise LocalCutoverError("independent local starter rebind failed") from exc
+
+
 def _installed_package(previous: Path) -> Path:
     paths = list((previous / "venv" / "lib").glob("python*/site-packages/runner_mcp"))
     if len(paths) != 1 or paths[0].is_symlink() or not paths[0].is_dir():
@@ -201,6 +253,19 @@ def prepare_target_release(
     Existing third-party dependency bytes are copied, not newly installed.
     The original release slot and its prior Python executable never change.
     """
+    ci_trace = os.environ.get("RUNNER_MCP_B5_CI_ONLY") == "1"
+    if ci_trace:
+        # Fixed, non-sensitive booleans only; no private paths or wheel bytes.
+        print("B5_CI_PREPARE_PREFLIGHT=" + repr({
+            "source_slot_owner": _safe_owner_dir(previous),
+            "release_parent_owner": _safe_owner_dir(previous.parent),
+            "installer_custody_owner": _safe_owner_dir(artifacts_root),
+            "config_owner": _safe_owner_dir(config_dir),
+            "source_commit_matches": previous.name == approval.source_commit,
+            "wheel_in_custody": source_wheel.is_absolute()
+            and source_wheel.is_relative_to(artifacts_root),
+            "target_exists": (previous.parent / approval.target_commit).exists(),
+        }), flush=True)
     if (
         type(approval) is not LocalReleaseApproval
         or not _SHA.fullmatch(approval.target_commit)
@@ -230,7 +295,10 @@ def prepare_target_release(
         raise LocalCutoverError("candidate wheel/RECORD not owner-approved")
     old_package = _installed_package(previous)
     target.mkdir(mode=0o700)
+    step = "copy-venv"
     try:
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         shutil.copytree(
             previous / "venv", target / "venv",
             symlinks=True, copy_function=shutil.copy2,
@@ -240,13 +308,25 @@ def prepare_target_release(
         installer = SelfUpdatePackageInstaller(
             config_dir=config_dir, python_executable=new_exe,
         )
+        step = "install-wheel"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         installer.install_wheel(source_wheel)
+        step = "verify-imports"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         installer.verify_runtime()
+        step = "publish-manifest"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         digest = installer.publish_release_manifest(
             release_root=target, source_revision=approval.target_commit,
             wheel=source_wheel, installed_package=new_package,
             expected_wheel_sha256=approval.target_wheel_sha256,
         )
+        step = "verify-manifest"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         observed = _release_material(target, new_package, approval.target_version)
         if (
             observed is None or observed[2] != digest
@@ -260,7 +340,34 @@ def prepare_target_release(
             wheel_sha256=wheel_sha, record_sha256=record_sha,
             manifest_sha256=digest,
         )
-    except (PackageInstallError, OSError, LocalCutoverError):
+    except (PackageInstallError, OSError, LocalCutoverError) as exc:
+        if ci_trace:
+            print("B5_CI_PREPARE_FAILURE=" + step
+                  + " exception=" + type(exc).__name__, flush=True)
+            # Only fixed first-party manifest denial labels are allowed;
+            # never expose subprocess stderr, absolute paths or wheel bytes.
+            cause = exc.__cause__
+            if type(cause).__name__ == "LocalReleaseManifestError":
+                safe_reasons = {
+                    "release directory does not match commit",
+                    "installed release layout mismatch",
+                    "installer wheel pin missing",
+                    "installer wheel invalid",
+                    "installer wheel SHA mismatch",
+                    "installer wheel RECORD invalid",
+                    "installer RECORD unavailable",
+                    "installed RECORD mismatch",
+                    "target installed version unavailable",
+                    "release wheel custody already occupied",
+                    "wheel filename invalid",
+                    "manifest already present",
+                    "release manifest readback failed",
+                    "release manifest publish failed",
+                }
+                reason = str(cause)
+                print("B5_CI_MANIFEST_DENIAL="
+                      + (reason if reason in safe_reasons else "unclassified"),
+                      flush=True)
         # Keep a denied/partial target for operator diagnosis. Never unlink
         # a slot after its original identity becomes uncertain.
         raise LocalCutoverError("new local release could not be prepared") from None
@@ -284,6 +391,7 @@ def activate_or_rollback(
     previous_slot: Path, prepared: PreparedLocalRelease,
     config_dir: Path, artifacts_root: Path, unit_dropin: Path,
     previous_service: LocalServiceReadback, read_active: Callable[[], LocalServiceReadback],
+    read_restored: Callable[[], LocalServiceReadback],
     commit_after_health: Callable[[], None],
     systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
 ) -> bool:
@@ -309,7 +417,8 @@ def activate_or_rollback(
         or not independent_from_server(previous_service.pid)
     ):
         raise LocalCutoverError("independent local update authority not established")
-    if not callable(read_active) or not callable(systemd) or not callable(commit_after_health):
+    if (not callable(read_active) or not callable(read_restored)
+            or not callable(systemd) or not callable(commit_after_health)):
         raise LocalCutoverError("local activation/health callbacks missing")
     recovery = prepare_local_recovery(
         artifacts_root=artifacts_root, operation_id=approval.operation_id,
@@ -325,7 +434,9 @@ def activate_or_rollback(
         systemd(("restart", _SERVICE))
 
     def restored(proof: LocalReleaseProof) -> bool:
-        snapshot = read_active()
+        # The target-only reader cannot attest the restored OLD release.
+        # An independent caller supplies the original, exactly pinned reader.
+        snapshot = read_restored()
         return (
             type(snapshot) is LocalServiceReadback
             and snapshot.pid != previous_service.pid
@@ -355,6 +466,10 @@ def activate_or_rollback(
             raise LocalCutoverError("new local service generation not attested")
         # Only the independent actor may commit both baseline metadata files;
         # on any failure the preceding B2 snapshot restores the full pair.
+        _replace_starter_unit(
+            unit_dropin, old_python=old_python, new_python=new_python,
+        )
+        systemd(("daemon-reload",))
         commit_after_health()
         return True
     except LocalNativeJobAmbiguous:
@@ -384,7 +499,9 @@ def run_independent_local_update(
     previous_proof: LocalReleaseProof, previous_service: LocalServiceReadback,
     previous_slot: Path, unit_dropin: Path,
     read_active: Callable[[], LocalServiceReadback],
+    read_restored: Callable[[], LocalServiceReadback],
     systemd: Callable[[tuple[str, ...]], None] = _invoke_systemd,
+    admission_guard_held: bool = False,
 ) -> bool:
     """Full offline-build -> verify -> cutover -> metadata/ACK lifecycle.
 
@@ -414,7 +531,14 @@ def run_independent_local_update(
         raise LocalCutoverError("local service unit unavailable")
     source_root = None
     changed_source = False
+    # CI-only phase diagnostics: no private path or exception message.
+    b5_disposable = os.environ.get("RUNNER_MCP_B5_CI_ONLY") == "1"
+    stage = "preflight"
+    def trace(phase: str) -> None:
+        if b5_disposable:
+            print("B5_CI_STAGE=" + phase, flush=True)
     try:
+        trace(stage)
         # The existing SelfUpdateManager is deliberately used rather than
         # creating a second project registry, test scheduler, or updater.
         config = manager._project_config()
@@ -426,7 +550,13 @@ def run_independent_local_update(
             raise LocalCutoverError("local updater has no dependency baseline")
         if manager.tests is None:
             raise LocalCutoverError("local updater test profiles unavailable")
-        with manager.tests.project_source_guard(SELF_PROJECT):
+        guard = (
+            nullcontext() if admission_guard_held
+            else manager.tests.project_source_guard(SELF_PROJECT)
+        )
+        with guard:
+            stage = "source-sync"
+            trace(stage)
             manager.source.sync_project_main_commit(
                 SELF_PROJECT, approval.target_commit,
             )
@@ -436,13 +566,33 @@ def run_independent_local_update(
             target_contract = _compatibility_contract(source_root)
             if target_contract != baseline_contract:
                 raise LocalCutoverError("dependency change cannot self-update")
+            stage = "lint"
+            trace(stage)
             manager._wait_for_profile("lint")
+            stage = "unit"
+            trace(stage)
             manager._wait_for_profile("unit")
-            wheel = manager._package_installer.build_wheel(
-                source_root=source_root,
-                job_id=approval.operation_id,
-                label="target",
+            stage = "wheel"
+            trace(stage)
+            # Reuse the already staged CI/owner wheel when present. Its
+            # original bytes are checked against the exact root-issued grant
+            # below; rebuilding would not necessarily reproduce the CI SHA.
+            # When no owner-staged target exists, retain the previous local
+            # build behavior, still denying a different SHA/RECORD.
+            stage_root = (
+                manager._package_installer.artifacts_root
+                / approval.operation_id / "target"
             )
+            if stage_root.exists() or stage_root.is_symlink():
+                wheel = manager._package_installer.staged_wheel(
+                    job_id=approval.operation_id, label="target",
+                )
+            else:
+                wheel = manager._package_installer.build_wheel(
+                    source_root=source_root,
+                    job_id=approval.operation_id,
+                    label="target",
+                )
             if clean_head(source_root)["commit"] != approval.target_commit:
                 raise LocalCutoverError("local candidate source changed during build")
             # Verify the exact root-issued pin BEFORE creating a new slot.
@@ -454,6 +604,8 @@ def run_independent_local_update(
                 wheel_sha256=sha, record_sha256=rec or "",
             ):
                 raise LocalCutoverError("locally built wheel differs from approved bytes")
+            stage = "prepare"
+            trace(stage)
             new = prepare_target_release(
                 approval=approval, previous=previous_slot,
                 source_wheel=wheel,
@@ -473,14 +625,16 @@ def run_independent_local_update(
                 ):
                     raise LocalCutoverError("target metadata readback failed")
 
+            stage = "cutover"
+            trace(stage)
             return activate_or_rollback(
                 approval=approval, previous_proof=previous_proof,
                 previous_slot=previous_slot, prepared=new,
                 config_dir=manager.config_dir,
                 artifacts_root=manager._package_installer.artifacts_root,
                 unit_dropin=unit_dropin, previous_service=previous_service,
-                read_active=read_active, commit_after_health=commit_verified_target,
-                systemd=systemd,
+                read_active=read_active, read_restored=read_restored,
+                commit_after_health=commit_verified_target, systemd=systemd,
             )
     except LocalNativeJobAmbiguous:
         # Do not race a possibly live user-systemd manager operation with
@@ -490,6 +644,9 @@ def run_independent_local_update(
         LocalCutoverError, LocalRecoveryError, PackageInstallError,
         SelfUpdateError, SourceControlError, OSError, RuntimeError,
     ) as exc:
+        if b5_disposable:
+            print("B5_CI_FAILURE_STAGE=" + stage
+                  + " exception=" + type(exc).__name__, flush=True)
         # Reconcile the canonical checkout after a proven failure/rollback,
         # without touching the old Python wheel/venv or backing up history.
         if changed_source and source_root is not None:

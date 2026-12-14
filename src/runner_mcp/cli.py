@@ -119,6 +119,7 @@ from .github_runtime import (
 from .github_watcher import GitHubWatcherCursorStore
 from .host_integrity import HostIntegrityState, HostRuntimeIntegrityGate
 from .host_integrity_linux import LinuxJournalDiagnosticAdapter
+from .local_update_starter import local_systemd_starter_ready, run_local_starter_once
 from .onboarding import (
     OnboardingError,
     default_config_dir,
@@ -1975,6 +1976,8 @@ def _local_self_update_manager(
     config_dir: Path,
     *,
     enable_tests: bool = False,
+    local_approved_execution=None,
+    active_revision_provider=None,
 ) -> SelfUpdateManager:
     paths, settings, registry = read_private_runtime(config_dir)
     _, safety = operator_stop_status(config_dir)
@@ -2004,7 +2007,39 @@ def _local_self_update_manager(
         tests=tests,
         source=source,
         resource_url=settings.resource_url,
+        local_approved_execution=local_approved_execution,
+        active_revision_provider=active_revision_provider,
     )
+
+
+def cmd_local_update_once(args: argparse.Namespace) -> int:
+    """The F30 v9 fixed user-systemd timer/oneshot runs OUTSIDE the server.
+
+    Independently shield every subprocess-created wheel/RECORD, source test,
+    recovery preimage and target release against permissive inherited systemd
+    UMask settings. This does NOT relax any B1/B2 offline byte validation.
+    """
+    config_dir = _config_dir(args.config_dir)
+    previous_umask = os.umask(0o077)
+    os.umask(previous_umask | 0o077)
+    try:
+        result = run_local_starter_once(config_dir)
+    finally:
+        # Keep test harnesses and other callers unaffected after completion.
+        # The real independent oneshot process exits directly after this.
+        os.umask(previous_umask)
+    if result is None:
+        print("LOCAL_UPDATE_STARTER=NO_APPROVED_CANDIDATE")
+        return 0
+    if result is True:
+        print("LOCAL_UPDATE_STARTER=COMPLETED_DURABLE_ACK")
+        return 0
+    # False is returned ONLY after old-generation restoration/health readback
+    # (including recovered interrupted cutovers). The durable native job
+    # remains FAILED. Do not poison the recurring systemd timer with an
+    # expected nonzero oneshot exit after VERIFIED rollback.
+    print("LOCAL_UPDATE_STARTER=FAILED_UPDATE_PREVIOUS_RELEASE_RESTORED")
+    return 0
 
 
 def cmd_self_update_bootstrap(args: argparse.Namespace) -> int:
@@ -2164,6 +2199,12 @@ def cmd_serve(
             "Non-loopback bind requires --allow-public-bind; prefer a TLS reverse proxy"
         )
 
+    local_native_enabled = owner_port is None and local_systemd_starter_ready()
+    if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+        print("B5_CI_SERVER_GATE=" + repr({
+            "original_owner_active": owner_port is not None,
+            "local_native_enabled": local_native_enabled,
+        }), flush=True)
     app = create_app(
         settings=settings,
         registry=registry,
@@ -2194,6 +2235,7 @@ def cmd_serve(
         ),
         server_bind_host=bind_host,
         server_bind_port=args.port,
+        local_update_enabled=local_native_enabled,
     )
     uvicorn.run(
         app,
@@ -2287,6 +2329,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stop.add_argument("stop_action", choices=("on", "status", "off"))
     stop.set_defaults(func=cmd_emergency_stop)
+
+    local_once = subparsers.add_parser(
+        "local-update-once",
+        help="Run the root-approved update from the existing independent systemd timer.",
+    )
+    local_once.set_defaults(func=cmd_local_update_once)
 
     self_update_bootstrap = subparsers.add_parser(
         "self-update-bootstrap",

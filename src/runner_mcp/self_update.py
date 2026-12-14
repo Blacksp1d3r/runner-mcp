@@ -778,6 +778,22 @@ class SelfUpdateManager:
             if not _COMMIT_RE.fullmatch(job.commit):
                 continue
             if job.state not in _TERMINAL_SELF_UPDATE_STATES:
+                # The existing independent user-systemd timer may still be
+                # finishing our own restart/ACK. Do not overwrite that job
+                # with an artificial INTERRUPTED from the new generation.
+                live_local = False
+                if getattr(self, "_local_approved_execution", None) is not None:
+                    from .local_update_starter import local_starter_oneshot_active
+                    live_local = local_starter_oneshot_active()
+                if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+                    print("B5_CI_SERVER_RELOAD=" + repr({
+                        "old_job_state": job.state.value,
+                        "local_binding": self._local_approved_execution is not None,
+                        "independent_starter_observed": live_local,
+                    }), flush=True)
+                if live_local:
+                    self._jobs[job_id] = job
+                    continue
                 job.state = SelfUpdateJobState.INTERRUPTED
                 job.finished_at = _utc_now()
                 job.current_step = None
@@ -1202,6 +1218,8 @@ class SelfUpdateManager:
         return proof, approval
 
     def runtime_status(self) -> dict[str, Any]:
+        for job_id in tuple(self._jobs):
+            self._refresh_terminal_local_job(job_id)
         try:
             package_version = version("aifordable-runner-mcp")
         except PackageNotFoundError:
@@ -1499,9 +1517,53 @@ class SelfUpdateManager:
                 restart_required=True,
             )
 
+    def _refresh_terminal_local_job(self, job_id: str) -> None:
+        """Observe a terminal ACK persisted by the independent timer actor.
+
+        The restarted server's in-memory status may predate the external
+        starter's durable receipt. This is read-only and cannot manufacture
+        a terminal result from a transient manager exit code.
+        """
+        if getattr(self, "_local_approved_execution", None) is None:
+            return
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state in _TERMINAL_SELF_UPDATE_STATES:
+                return
+            path = self._job_path(job_id)
+            try:
+                if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+                    return
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if (
+                    type(raw) is not dict
+                    or raw.get("job_id") != job_id
+                    or raw.get("commit") != job.commit
+                    or raw.get("state") not in {"completed", "failed", "interrupted"}
+                    or not raw.get("finished_at")
+                ):
+                    return
+                finished = datetime.fromisoformat(raw["finished_at"]).astimezone(UTC)
+                if job.created_at > finished:
+                    return
+                job.state = SelfUpdateJobState(raw["state"])
+                job.finished_at = finished
+                job.started_at = (
+                    datetime.fromisoformat(raw["started_at"]).astimezone(UTC)
+                    if raw.get("started_at") else job.started_at
+                )
+                job.error_category = (
+                    str(raw["error_category"]) if raw.get("error_category") else None
+                )
+                job.restart_required = raw.get("restart_required") is True
+                job.current_step = None
+            except (OSError, ValueError, TypeError, KeyError):
+                return
+
     def status(self, job_id: str) -> dict[str, Any]:
         if not SELF_UPDATE_JOB_ID_RE.fullmatch(job_id):
             raise SelfUpdateError("Invalid self-update job identifier")
+        self._refresh_terminal_local_job(job_id)
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:

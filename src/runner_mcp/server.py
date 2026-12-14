@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -531,6 +532,37 @@ def _register_original_owner_finalizer(
         raise ValueError("Original owner finalization registration unconfirmed")
 
 
+def _local_manifest_activation_readback(
+    manager_status: Mapping[str, object], proof: LocalReleaseProof,
+) -> dict[str, object]:
+    """Promote a qualified *loaded* manifest against the raw manager state.
+
+    fail_closed_runtime_provenance() intentionally renames historical commit
+    fields only in the public copy. The private manager dictionary still uses
+    last_installed_commit. Never look for the prefixed field in that raw dict,
+    or a genuine active release will be wrongly marked unaligned.
+    """
+    recorded = manager_status.get("last_installed_commit")
+    aligned = type(recorded) is str and recorded == proof.source_revision
+    return {
+        "local_release_manifest_verified": True,
+        "active_release_manifest_sha256": proof.manifest_sha256,
+        "active_artifact_revision": proof.source_revision,
+        "active_artifact_digest": proof.artifact_digest,
+        "active_runtime_revision": proof.source_revision,
+        "runtime_activation_aligned": aligned,
+        "loaded_module_wheel_identity_verified": True,
+        "selected_loaded_code_wheel_verified": True,
+        "self_update_ready": (
+            aligned
+            and manager_status.get("self_update_ready") is True
+            and manager_status.get("local_update_binding_registered") is True
+            and manager_status.get("local_update_capability_verified") is True
+            and manager_status.get("local_update_installer_and_rollback_ready") is True
+        ),
+    }
+
+
 def build_mcp(
     settings: Settings,
     registry: ProjectRegistry,
@@ -1042,6 +1074,80 @@ def build_mcp(
                 local_release = local_release_provider()
             except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 local_release = None
+        # Disposable CI-only diagnostics. Runtime callers never receive
+        # filesystem paths or bearer details. Original B1 verification stays
+        # unchanged; no diagnostic result can promote a failed provenance bit.
+        if os.environ.get("RUNNER_MCP_B5_CI_DIAGNOSTIC") == "1":
+            try:
+                from .active_build_provenance import (
+                    _current_python_imports_are_installed,
+                    _installed_files_predate_process,
+                    _loaded_code_matches_installed_sources,
+                    _process_generation,
+                )
+                from .local_release_manifest import (
+                    _installed_release_root,
+                    _release_material,
+                    observe_local_serving_release,
+                )
+
+                package_dir = Path(__file__).parent
+                generation = _process_generation()
+                root = _installed_release_root(Path(sys.executable), package_dir)
+                safe["b5_disposable_provenance_check"] = {
+                    "provider_returned_proof": type(local_release) is LocalReleaseProof,
+                    "release_layout": root is not None,
+                    "disk_wheel_record_match": (
+                        root is not None and
+                        _release_material(root, package_dir, package) is not None
+                    ),
+                    "current_process_generation": generation is not None,
+                    "files_installed_before_process": (
+                        generation is not None
+                        and _installed_files_predate_process(
+                            package_dir, generation[1],
+                        )
+                    ),
+                    "imports_from_wheel": _current_python_imports_are_installed(
+                        package_dir, sys.modules,
+                    ),
+                    "loaded_code_matches_wheel": _loaded_code_matches_installed_sources(
+                        package_dir, sys.modules,
+                    ),
+                    "direct_b1_proof": observe_local_serving_release(
+                        loaded_version=_loaded_package_version,
+                        serving_epoch=serving_epoch.value(),
+                        installed_package=package_dir,
+                    ) is not None,
+                    "module_roster_complete": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ).get("moduleRosterComplete") is True,
+                    "module_version_matches_installed": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ).get("loadedVersionMatchesInstalled") is True,
+                    "module_code_observation_complete": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ).get("loadedCodeObservationComplete") is True,
+                    "module_observation_stable": observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ) == observe_current_process_modules(
+                        imported_version=_loaded_package_version,
+                        installed_distribution_version=package,
+                        modules=sys.modules,
+                    ),
+                }
+            except (OSError, RuntimeError, TypeError, ValueError, LookupError):
+                safe["b5_disposable_provenance_check"] = {
+                    "diagnostic_available": False,
+                }
         safe["local_release_manifest_verified"] = False
         safe["active_release_manifest_sha256"] = None
         if (
@@ -1050,29 +1156,9 @@ def build_mcp(
             and local_release.build_version == _loaded_package_version == package
             and local_release.selected_loaded_code_sha256 == local.get("loadedCodeObjectDigest")
         ):
-            safe.update({
-                "local_release_manifest_verified": True,
-                "active_release_manifest_sha256": local_release.manifest_sha256,
-                "active_artifact_revision": local_release.source_revision,
-                "active_artifact_digest": local_release.artifact_digest,
-                "active_runtime_revision": local_release.source_revision,
-                "runtime_activation_aligned": (
-                    local_release.source_revision == result.get("self_update_history_last_installed_commit")
-                ),
-                "loaded_module_wheel_identity_verified": True,
-                "selected_loaded_code_wheel_verified": True,
-                # Unlike original independent owner attestation, this is a
-                # local-only readiness claim, and requires the actual manager
-                # to have root-approved installer+recovery capabilities.
-                "self_update_ready": (
-                    result.get("self_update_ready") is True
-                    and result.get("local_update_binding_registered") is True
-                    and result.get("local_update_capability_verified") is True
-                    and result.get("local_update_installer_and_rollback_ready") is True
-                    and local_release.source_revision
-                    == result.get("self_update_history_last_installed_commit")
-                ),
-            })
+            # B1 verified all wheel/RECORD, imported-code, process-generation
+            # and serving-epoch prerequisites before this promotion.
+            safe.update(_local_manifest_activation_readback(result, local_release))
         qualified = None
         if active_build_provenance_provider is not None:
             try:
@@ -2248,8 +2334,14 @@ def build_mcp(
     def self_update(commit: str) -> dict:
         """Start a canonical main-only Runner MCP self-update job."""
         try:
-            result = self_update_manager.start(commit)
-        except (SelfUpdateError, OperatorStopActive, SafetyConfigurationError) as exc:
+            if local_approved_update_execution is not None:
+                from .local_update_starter import trigger_existing_local_starter
+            result = (
+                trigger_existing_local_starter(commit)
+                if local_approved_update_execution is not None
+                else self_update_manager.start(commit)
+            )
+        except (SelfUpdateError, OperatorStopActive, SafetyConfigurationError, RuntimeError) as exc:
             audit.append(
                 AuditEvent(
                     current_request_id(),
@@ -4438,6 +4530,7 @@ def create_app(
     host_dispatch_evidence_provider: Callable[[], HostDispatchEvidence] | None = None,
     active_build_owner: ActiveBuildOwnerInputs | None = None,
     local_approved_update_execution: LocalApprovedUpdateExecution | None = None,
+    local_update_enabled: bool = False,
 ) -> Starlette:
     settings = settings or Settings.from_env()
     registry = registry or load_project_registry(settings.projects_config)
@@ -4459,6 +4552,18 @@ def create_app(
             loaded_version=package_version,
             serving_epoch=serving_epoch.value(),
             installed_package=Path(__file__).parent,
+        )
+
+    if local_update_enabled and local_approved_update_execution is None:
+        # Late import avoids Settings/onboarding/serve circular startup.
+        from .local_update_starter import make_local_approved_binding
+
+        def independent_only(_grant, _job_id):
+            raise RuntimeError("local update must run from independent systemd timer")
+        local_approved_update_execution = make_local_approved_binding(
+            settings.projects_config.parent,
+            proof_reader=local_serving_release,
+            execute=independent_only,
         )
 
     def qualified_active_build() -> QualifiedActiveBuild | None:
@@ -4520,11 +4625,24 @@ def create_app(
             utc_timestamp(),
         )
     )
-    safety_guard = OperatorSafetyGuard(
-        stop_file=settings.operator_stop_file,
-        retention=settings.retention_policy,
-        retention_confirmed=settings.retention_confirmed,
-    )
+    if local_update_enabled:
+        # The independent timer owns a short-lived cross-process HOLD.
+        # Only the SERVING MCP rejects NEW mutating requests; the isolated
+        # timer's own approved tests and native rollback remain operational.
+        from .local_update_admission import LocalUpdateAdmissionSafetyGuard
+
+        safety_guard = LocalUpdateAdmissionSafetyGuard(
+            stop_file=settings.operator_stop_file,
+            retention=settings.retention_policy,
+            retention_confirmed=settings.retention_confirmed,
+            config_dir=settings.projects_config.parent,
+        )
+    else:
+        safety_guard = OperatorSafetyGuard(
+            stop_file=settings.operator_stop_file,
+            retention=settings.retention_policy,
+            retention_confirmed=settings.retention_confirmed,
+        )
     mcp = build_mcp(
         settings,
         registry,

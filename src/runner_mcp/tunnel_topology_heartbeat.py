@@ -35,6 +35,7 @@ def run_topology_heartbeat_once(
     refresh: Callable[[Path], dict[str, str | bool]] = (
         refresh_tunnel_topology_attestation
     ),
+    fabric_pulse: Callable[[Path], bool] | None = None,
 ) -> TopologyHeartbeatOutcome:
     """Run one bounded topology refresh without exposing private evidence."""
 
@@ -47,6 +48,20 @@ def run_topology_heartbeat_once(
             reason="topology_refresh_unavailable",
             qualified=False,
         )
+    finally:
+        if fabric_pulse is None:
+            # Optional extension stays behind the EXISTING heartbeat API.
+            # Ordinary callers and CI-injected refresh need no new argument.
+            from .local_fabric_observer import emit_current_fabric_heartbeat
+
+            fabric_pulse = emit_current_fabric_heartbeat
+        # Distinct Fabric roster+event heartbeat. Its offline status may
+        # NEVER disable or impersonate the AIfordable tunnel attestation.
+        if fabric_pulse is not None:
+            try:
+                fabric_pulse(config_dir)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass
 
     state = result.get("state")
     reason = result.get("reason")
@@ -82,6 +97,7 @@ def run_topology_heartbeat_forever(
     ),
     sleep: Callable[[float], object] = time.sleep,
     interval_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
+    fabric_pulse: Callable[[Path], bool] | None = None,
 ) -> None:
     """Continuously refresh topology evidence at one fixed bounded cadence."""
 
@@ -92,5 +108,6 @@ def run_topology_heartbeat_forever(
         run_topology_heartbeat_once(
             config_dir,
             refresh=refresh,
+            fabric_pulse=fabric_pulse,
         )
         sleep(interval_seconds)

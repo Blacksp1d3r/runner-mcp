@@ -269,8 +269,14 @@ def observe_local_serving_release(
             or type(digest) is not str or _SHA.fullmatch(digest) is None
         ):
             return None
+        # The kernel's /proc start-ticks are a stable process-generation
+        # identity. The separately sampled wall/CLOCK_BOOTTIME-derived
+        # nanosecond lower bound can differ between reads even for SAME PID.
+        # An exact equality of that estimate wrongly denies live .249.
+        current_generation = _process_generation()
         if (
-            _process_generation() != generation
+            current_generation is None
+            or current_generation[0] != generation[0]
             or _release_material(release, package, loaded_version) != disk
             or not _loaded_code_matches_installed_sources(package, modules)
             or observe_current_process_modules(

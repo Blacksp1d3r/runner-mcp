@@ -422,3 +422,54 @@ def test_669_legacy_call_with_no_trusted_epoch_clears_manager_claims() -> None:
     )
     assert response["serving_instance_epoch"] is None
     assert response["serving_instance_epoch_authenticated"] is False
+
+
+@pytest.mark.parametrize(
+    ("actual_commit", "history_alias", "manager_ready", "binding",
+     "capability", "installer", "aligned", "ready"),
+    [
+        ("a" * 40, None, True, True, True, True, True, True),
+        (None, "a" * 40, True, True, True, True, False, False),
+        ("b" * 40, "a" * 40, True, True, True, True, False, False),
+        ("a" * 40, None, False, True, True, True, True, False),
+        ("a" * 40, None, True, False, True, True, True, False),
+        ("a" * 40, None, True, True, False, True, True, False),
+        ("a" * 40, None, True, True, True, False, True, False),
+    ],
+)
+def test_b5_verified_loaded_manifest_uses_raw_manager_commit(
+    actual_commit, history_alias, manager_ready, binding, capability,
+    installer, aligned, ready,
+) -> None:
+    """A B1-proven serving release must not look up an output-only history alias."""
+    from runner_mcp.local_release_manifest import LocalReleaseProof
+    from runner_mcp.server import _local_manifest_activation_readback
+
+    proof = LocalReleaseProof(
+        source_revision="a" * 40, artifact_digest="c" * 64,
+        record_sha256="d" * 64, build_version="0.1.249",
+        manifest_sha256="e" * 64, serving_epoch="f" * 32,
+        selected_loaded_code_sha256="1" * 64,
+    )
+    manager_status = {
+        "last_installed_commit": actual_commit,
+        # A caller-supplied prefixed key must never substitute the real field.
+        "self_update_history_last_installed_commit": history_alias,
+        "self_update_ready": manager_ready,
+        "local_update_binding_registered": binding,
+        "local_update_capability_verified": capability,
+        "local_update_installer_and_rollback_ready": installer,
+    }
+    safe_before = fail_closed_runtime_provenance(
+        manager_status,
+        loaded_version="0.1.249",
+        installed_distribution_version="0.1.249",
+    )
+    observed = _local_manifest_activation_readback(manager_status, proof)
+    assert observed["runtime_activation_aligned"] is aligned
+    assert observed["self_update_ready"] is ready
+    assert observed["active_artifact_revision"] == proof.source_revision
+    assert observed["active_release_manifest_sha256"] == proof.manifest_sha256
+    assert safe_before["self_update_ready"] is False
+    assert safe_before["self_update_history_last_installed_commit"] == actual_commit
+    assert "active_build_provenance_verified" not in observed

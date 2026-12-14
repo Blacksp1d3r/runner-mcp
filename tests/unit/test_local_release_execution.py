@@ -53,6 +53,13 @@ def _paths(tmp_path: Path):
         f"ExecStart={original}/venv/bin/python -m runner_mcp.cli --config-dir /example serve --port 8000\n"
     )
     unit.chmod(0o600)
+    starter = unit.parent.parent / effect._STARTER_UNIT
+    starter.write_text(
+        f"{effect._STARTER_MARKER}\n"
+        "[Service]\nType=oneshot\n"
+        f"ExecStart={original}/venv/bin/python -m runner_mcp.cli --config-dir /example local-update-once\n"
+    )
+    starter.chmod(0o600)
     config = tmp_path / "config"
     config.mkdir()
     artifacts = config / "self-update-install-artifacts"
@@ -73,6 +80,7 @@ def _observed(
 
 
 def test_local_cutover_requires_independent_existing_supervisor(tmp_path, monkeypatch):
+    monkeypatch.setattr(effect, "independent_from_server", lambda _pid: False)
     prior, target, unit, config, artifacts = _paths(tmp_path)
     prepared = effect.PreparedLocalRelease(
         root=target, version="0.1.250", commit=TARGET,
@@ -87,6 +95,7 @@ def test_local_cutover_requires_independent_existing_supervisor(tmp_path, monkey
             artifacts_root=artifacts, unit_dropin=unit,
             previous_service=_observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=111, started=5),
             read_active=lambda: _observed(TARGET, "0.1.250", prepared.manifest_sha256, pid=222, started=6),
+            read_restored=lambda: _observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=333, started=7),
             commit_after_health=lambda: None,
         )
     assert unit.read_bytes() == original
@@ -111,13 +120,19 @@ def test_cutover_commits_only_after_verified_new_process(tmp_path, monkeypatch):
         artifacts_root=artifacts, unit_dropin=unit,
         previous_service=_observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=111, started=5),
         read_active=active,
+        read_restored=lambda: events.append("old-proof-ONLY") or _observed(
+            BASE, "0.1.249", PROOF.manifest_sha256, pid=333, started=7,
+        ),
         commit_after_health=lambda: events.append("commit-metadata"),
         systemd=lambda args: events.append(args),
     )
     assert events == [
         ("daemon-reload",), ("restart", "runner-mcp.service"),
-        "mcp-readback", "commit-metadata",
+        "mcp-readback", ("daemon-reload",), "commit-metadata",
     ]
+    starter = unit.parent.parent / effect._STARTER_UNIT
+    assert str(target / "venv" / "bin" / "python") in starter.read_text()
+    assert str(prior / "venv" / "bin" / "python") not in starter.read_text()
     assert str(target / "venv" / "bin" / "python") in unit.read_text()
     assert str(prior / "venv" / "bin" / "python") not in unit.read_text()
 
@@ -152,6 +167,7 @@ def test_failed_new_generation_restores_old_unit_and_checks_old_health(tmp_path,
             artifacts_root=artifacts, unit_dropin=unit,
             previous_service=_observed(BASE, "0.1.249", PROOF.manifest_sha256, pid=111, started=5),
             read_active=lambda: readings.pop(0),
+            read_restored=lambda: readings.pop(0),
             commit_after_health=lambda: events.append("commit-MUST-NOT-RUN"),
             systemd=lambda args: events.append(args),
         )
@@ -260,3 +276,22 @@ def test_prepares_new_slot_without_modifying_original_venv(tmp_path, monkeypatch
         "new-venv-bound", "install-only-target", "verify-target",
         "publish-new-only",
     ]
+
+
+def test_starter_rebind_rejects_unpinned_or_insecure_unit(tmp_path):
+    prior, target, unit, _config, _artifacts = _paths(tmp_path)
+    starter = unit.parent.parent / effect._STARTER_UNIT
+    original = starter.read_bytes()
+    starter.write_text("[Service]\nExecStart=/usr/bin/false\n")
+    with pytest.raises(effect.LocalCutoverError, match="binding mismatch"):
+        effect._replace_starter_unit(
+            unit, old_python=prior / "venv/bin/python",
+            new_python=target / "venv/bin/python",
+        )
+    starter.write_bytes(original)
+    starter.chmod(0o666)
+    with pytest.raises(effect.LocalCutoverError, match="owner/mode"):
+        effect._replace_starter_unit(
+            unit, old_python=prior / "venv/bin/python",
+            new_python=target / "venv/bin/python",
+        )

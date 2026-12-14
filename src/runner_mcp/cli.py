@@ -2034,8 +2034,12 @@ def cmd_local_update_once(args: argparse.Namespace) -> int:
     if result is True:
         print("LOCAL_UPDATE_STARTER=COMPLETED_DURABLE_ACK")
         return 0
-    print("LOCAL_UPDATE_STARTER=FAILED_LOCAL_RECOVERY_REQUIRED", file=sys.stderr)
-    return 2
+    # False is returned ONLY after old-generation restoration/health readback
+    # (including recovered interrupted cutovers). The durable native job
+    # remains FAILED. Do not poison the recurring systemd timer with an
+    # expected nonzero oneshot exit after VERIFIED rollback.
+    print("LOCAL_UPDATE_STARTER=FAILED_UPDATE_PREVIOUS_RELEASE_RESTORED")
+    return 0
 
 
 def cmd_self_update_bootstrap(args: argparse.Namespace) -> int:

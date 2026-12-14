@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from runner_mcp import cli
 from runner_mcp import local_fabric_observer as fabric
 from runner_mcp import local_update_interrupted_recovery as interrupted
 from runner_mcp import local_update_starter as starter
@@ -426,3 +427,108 @@ def test_broken_candidate_terminal_grant_is_not_replayed(
         # update admission or falsely attest rollback. No local execution is
         # tested from this fixture.
         assert starter._terminal_local_grant_receipt(cfg, grant) is None
+
+
+@pytest.mark.parametrize("return_value,expected_output", [
+    (True, "LOCAL_UPDATE_STARTER=COMPLETED_DURABLE_ACK"),
+    (False, "LOCAL_UPDATE_STARTER=FAILED_UPDATE_PREVIOUS_RELEASE_RESTORED"),
+    (None, "LOCAL_UPDATE_STARTER=NO_APPROVED_CANDIDATE"),
+])
+def test_local_timer_exit_zero_only_for_terminal_safe_outcomes(
+    tmp_path, monkeypatch, capsys, return_value, expected_output,
+):
+    monkeypatch.setattr(cli, "_config_dir", lambda _: tmp_path)
+    monkeypatch.setattr(cli, "run_local_starter_once", lambda _: return_value)
+    assert cli.cmd_local_update_once(SimpleNamespace(config_dir=tmp_path)) == 0
+    assert expected_output in capsys.readouterr().out
+
+
+def test_local_timer_unverified_rollback_must_not_exit_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_config_dir", lambda _: tmp_path)
+    def unsafe(_):
+        raise starter.LocalCutoverError("native rollback unverified")
+    monkeypatch.setattr(cli, "run_local_starter_once", unsafe)
+    with pytest.raises(starter.LocalCutoverError, match="unverified"):
+        cli.cmd_local_update_once(SimpleNamespace(config_dir=tmp_path))
+
+
+def test_rollback_requires_exact_b2_preimages_and_loaded_old(
+    tmp_path, monkeypatch,
+):
+    from runner_mcp.local_update_recovery import _fixed_paths
+    unit_dir = tmp_path / "systemd" / "user"
+    dropdir = unit_dir / "runner-mcp.service.d"
+    dropdir.mkdir(parents=True)
+    dropin = dropdir / "zzzzz-f30-0249.conf"
+    cfg = tmp_path / "private"
+    cfg.mkdir()
+    original_paths = _fixed_paths(cfg, dropin)
+    snapshot = cfg / "self-update-install-artifacts" / OPERATION / "local-recovery"
+    snapshot.mkdir(parents=True)
+    originals = {}
+    manifest = {}
+    for key, path in original_paths.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = (key + "-old\n").encode()
+        path.write_bytes(body)
+        path.chmod(0o600)
+        (snapshot / key).write_bytes(body)
+        (snapshot / key).chmod(0o600)
+        originals[key] = str(path)
+        import hashlib
+        manifest[key] = {
+            "sha256": hashlib.sha256(body).hexdigest(),
+            "size": len(body), "mode": 0o600,
+        }
+    record = {
+        "schema": "runner-mcp/local-recovery-snapshot/v1",
+        "operation_id": OPERATION, "previous_commit": BASE,
+        "previous_version": "0.1.249", "previous_wheel_sha256": "b" * 64,
+        "previous_record_sha256": "c" * 64,
+        "previous_manifest_sha256": "f" * 64,
+        "paths": originals, "preimages": manifest,
+    }
+    (snapshot / "snapshot.json").write_text(json.dumps(record))
+    (snapshot / "snapshot.json").chmod(0o600)
+    receipts = cfg / "self-update-jobs"
+    receipts.mkdir()
+    (receipts / (OPERATION + ".json")).write_text(json.dumps({
+        "job_id": OPERATION, "commit": TARGET, "state": "failed",
+        "finished_at": datetime.now(UTC).isoformat(),
+    }))
+    (receipts / (OPERATION + ".json")).chmod(0o600)
+    grant = LocalReleaseApproval(
+        project="runner-mcp", operation_id=OPERATION,
+        source_commit=BASE, source_version="0.1.249",
+        source_wheel_sha256="b" * 64, source_record_sha256="c" * 64,
+        target_commit=TARGET, target_version="0.1.250",
+        target_wheel_sha256="d" * 64, target_record_sha256="e" * 64,
+        risk_level="low", expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    proof = LocalReleaseProof(
+        source_revision=BASE, artifact_digest="b" * 64,
+        record_sha256="c" * 64, build_version="0.1.249",
+        manifest_sha256="f" * 64, serving_epoch="1" * 32,
+        selected_loaded_code_sha256="2" * 64,
+    )
+    project = tmp_path / "checkout"
+    project.mkdir()
+    monkeypatch.setattr("runner_mcp.source_control.clean_head",
+                        lambda _: {"commit": BASE})
+    observed = []
+    monkeypatch.setattr(starter, "current_loaded_service",
+                        lambda **kwargs: observed.append(kwargs) or SimpleNamespace(
+                            service_healthy=True))
+    def verified():
+        return starter.verified_failed_local_rollback(
+            cfg, grant, proof, unit_dropin=dropin, source_root=project,
+        )
+    assert verified() is True
+    assert observed[0]["expected_commit"] == BASE
+    original_paths["starter-unit"].write_text("wrong release")
+    assert verified() is False
+    original_paths["starter-unit"].write_bytes(b"starter-unit-old\n")
+    original_paths["starter-unit"].chmod(0o600)
+    monkeypatch.setattr("runner_mcp.source_control.clean_head",
+                        lambda _: {"commit": TARGET})
+    assert verified() is False

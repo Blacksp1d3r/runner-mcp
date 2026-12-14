@@ -7,6 +7,7 @@ The timer's operating units are installed by the F30 attended v9 bootstrap.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -43,7 +44,11 @@ from .local_update_approval import (
 )
 from .local_update_hooks import ExistingUpdateHooks, run_coordinated_local_update
 from .local_update_interrupted_recovery import recover_interrupted_local_cutover
-from .local_update_recovery import LocalRecoveryError, _read_regular
+from .local_update_recovery import (
+    LocalRecoveryError,
+    _fixed_paths,
+    _read_regular,
+)
 from .local_update_telemetry import (
     CoordinationReply,
     LocalPulseOutbox,
@@ -415,6 +420,76 @@ def completed_local_approval_is_already_loaded(
     return _terminal_local_grant_receipt(config_dir, grant) == "completed"
 
 
+def verified_failed_local_rollback(
+    config_dir: Path, grant: LocalReleaseApproval, proof: LocalReleaseProof,
+    *, unit_dropin: Path, source_root: Path,
+) -> bool:
+    """Distinguish a FAILED update from a FAILED recovery, fail closed.
+
+    The native job stays FAILED and visible. A normal oneshot exit is allowed
+    only after exact B2 rollback preimages, restored source and a healthy OLD
+    process/manifest are all independently read back. No supervisor, new job
+    or root-grant mutation is involved.
+    """
+    if (
+        _terminal_local_grant_receipt(config_dir, grant) != "failed"
+        or grant.source_commit != proof.source_revision
+        or grant.source_version != proof.build_version
+        or grant.source_wheel_sha256 != proof.artifact_digest
+        or grant.source_record_sha256 != proof.record_sha256
+    ):
+        return False
+    try:
+        from .source_control import clean_head
+
+        root = (
+            config_dir / "self-update-install-artifacts"
+            / grant.operation_id / "local-recovery"
+        )
+        record = json.loads(_read_regular(root / "snapshot.json")[0])
+        paths = _fixed_paths(config_dir, unit_dropin)
+        if (
+            type(record) is not dict
+            or record.get("schema") != "runner-mcp/local-recovery-snapshot/v1"
+            or record.get("operation_id") != grant.operation_id
+            or record.get("previous_commit") != proof.source_revision
+            or record.get("previous_version") != proof.build_version
+            or record.get("previous_wheel_sha256") != proof.artifact_digest
+            or record.get("previous_record_sha256") != proof.record_sha256
+            or record.get("previous_manifest_sha256") != proof.manifest_sha256
+            or record.get("paths") != {
+                key: str(path) for key, path in paths.items()
+            }
+            or type(record.get("preimages")) is not dict
+            or set(record["preimages"]) != set(paths)
+            or clean_head(source_root)["commit"] != proof.source_revision
+        ):
+            return False
+        for key, target in paths.items():
+            saved, mode = _read_regular(root / key)
+            current, current_mode = _read_regular(target)
+            item = record["preimages"][key]
+            if (
+                type(item) is not dict
+                or item.get("sha256") != hashlib.sha256(saved).hexdigest()
+                or item.get("size") != len(saved)
+                or item.get("mode") != mode
+                or saved != current
+                or current_mode != mode
+            ):
+                return False
+        current_loaded_service(
+            config_dir=config_dir,
+            expected_commit=proof.source_revision,
+            expected_version=proof.build_version,
+            expected_manifest=proof.manifest_sha256,
+            timeout_seconds=12,
+        )
+        return True
+    except (OSError, ValueError, KeyError, TypeError, LocalRecoveryError):
+        return False
+
+
 def run_local_starter_once(config_dir: Path) -> bool | None:
     """Called ONLY by the existing user-systemd timer's independent oneshot.
 
@@ -566,8 +641,20 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
         status = manager.status(job_id)
-        if status["state"] in {"completed", "failed", "interrupted"}:
-            return status["state"] == "completed"
+        if status["state"] == "completed":
+            return True
+        if status["state"] == "failed":
+            if verified_failed_local_rollback(
+                config_dir, grant, proof,
+                unit_dropin=dropin, source_root=manager._project_config().root,
+            ):
+                # The job remains durably FAILED. This is safe timer
+                # termination after a separately verified OLD restore,
+                # never a successful update or a fabricated target ACK.
+                return False
+            raise LocalCutoverError("failed local update rollback UNVERIFIED")
+        if status["state"] == "interrupted":
+            raise LocalCutoverError("interrupted local update recovery required")
         time.sleep(0.5)
     raise LocalCutoverError("local self-update job not terminal within bounded deadline")
 

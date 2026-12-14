@@ -293,6 +293,30 @@ def prepare_target_release(
         if ci_trace:
             print("B5_CI_PREPARE_FAILURE=" + step
                   + " exception=" + type(exc).__name__, flush=True)
+            # Only fixed first-party manifest denial labels are allowed;
+            # never expose subprocess stderr, absolute paths or wheel bytes.
+            cause = exc.__cause__
+            if type(cause).__name__ == "LocalReleaseManifestError":
+                safe_reasons = {
+                    "release directory does not match commit",
+                    "installed release layout mismatch",
+                    "installer wheel pin missing",
+                    "installer wheel invalid",
+                    "installer wheel SHA mismatch",
+                    "installer wheel RECORD invalid",
+                    "installer RECORD unavailable",
+                    "installed RECORD mismatch",
+                    "target installed version unavailable",
+                    "release wheel custody already occupied",
+                    "wheel filename invalid",
+                    "manifest already present",
+                    "release manifest readback failed",
+                    "release manifest publish failed",
+                }
+                reason = str(cause)
+                print("B5_CI_MANIFEST_DENIAL="
+                      + (reason if reason in safe_reasons else "unclassified"),
+                      flush=True)
         # Keep a denied/partial target for operator diagnosis. Never unlink
         # a slot after its original identity becomes uncertain.
         raise LocalCutoverError("new local release could not be prepared") from None

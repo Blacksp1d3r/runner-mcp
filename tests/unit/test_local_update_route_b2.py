@@ -151,9 +151,14 @@ def _recovery_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     original: dict[str, bytes] = {}
     for key in ("projects.yml", "self-update-state.json", "self-update-compatibility.json"):
         original[key] = (key + ": original\n").encode()
-        (config_dir / key).write_bytes(original[key])
+        # Match the protected 0600 production preimages even when the
+        # disposable user-systemd manager has a different process umask.
+        fixture = config_dir / key
+        fixture.write_bytes(original[key])
+        fixture.chmod(0o600)
     original["unit-dropin"] = b"[Service]\nExecStart=previous\n"
     unit.write_bytes(original["unit-dropin"])
+    unit.chmod(0o600)
     return root, slot, config_dir, unit, original
 
 

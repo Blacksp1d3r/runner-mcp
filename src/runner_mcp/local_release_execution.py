@@ -202,6 +202,19 @@ def prepare_target_release(
     Existing third-party dependency bytes are copied, not newly installed.
     The original release slot and its prior Python executable never change.
     """
+    ci_trace = os.environ.get("RUNNER_MCP_B5_CI_ONLY") == "1"
+    if ci_trace:
+        # Fixed, non-sensitive booleans only; no private paths or wheel bytes.
+        print("B5_CI_PREPARE_PREFLIGHT=" + repr({
+            "source_slot_owner": _safe_owner_dir(previous),
+            "release_parent_owner": _safe_owner_dir(previous.parent),
+            "installer_custody_owner": _safe_owner_dir(artifacts_root),
+            "config_owner": _safe_owner_dir(config_dir),
+            "source_commit_matches": previous.name == approval.source_commit,
+            "wheel_in_custody": source_wheel.is_absolute()
+            and source_wheel.is_relative_to(artifacts_root),
+            "target_exists": (previous.parent / approval.target_commit).exists(),
+        }), flush=True)
     if (
         type(approval) is not LocalReleaseApproval
         or not _SHA.fullmatch(approval.target_commit)
@@ -231,7 +244,10 @@ def prepare_target_release(
         raise LocalCutoverError("candidate wheel/RECORD not owner-approved")
     old_package = _installed_package(previous)
     target.mkdir(mode=0o700)
+    step = "copy-venv"
     try:
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         shutil.copytree(
             previous / "venv", target / "venv",
             symlinks=True, copy_function=shutil.copy2,
@@ -241,13 +257,25 @@ def prepare_target_release(
         installer = SelfUpdatePackageInstaller(
             config_dir=config_dir, python_executable=new_exe,
         )
+        step = "install-wheel"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         installer.install_wheel(source_wheel)
+        step = "verify-imports"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         installer.verify_runtime()
+        step = "publish-manifest"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         digest = installer.publish_release_manifest(
             release_root=target, source_revision=approval.target_commit,
             wheel=source_wheel, installed_package=new_package,
             expected_wheel_sha256=approval.target_wheel_sha256,
         )
+        step = "verify-manifest"
+        if ci_trace:
+            print("B5_CI_PREPARE_STEP=" + step, flush=True)
         observed = _release_material(target, new_package, approval.target_version)
         if (
             observed is None or observed[2] != digest
@@ -261,7 +289,10 @@ def prepare_target_release(
             wheel_sha256=wheel_sha, record_sha256=record_sha,
             manifest_sha256=digest,
         )
-    except (PackageInstallError, OSError, LocalCutoverError):
+    except (PackageInstallError, OSError, LocalCutoverError) as exc:
+        if ci_trace:
+            print("B5_CI_PREPARE_FAILURE=" + step
+                  + " exception=" + type(exc).__name__, flush=True)
         # Keep a denied/partial target for operator diagnosis. Never unlink
         # a slot after its original identity becomes uncertain.
         raise LocalCutoverError("new local release could not be prepared") from None

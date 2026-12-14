@@ -39,6 +39,16 @@ class ExistingUpdateHooks:
             raise ValueError("existing update hook port unavailable")
 
 
+
+def _best_effort_completed_report(action: Callable[[], object]) -> bool:
+    """Never let an external audit/telemetry failure un-commit native health."""
+    try:
+        action()
+        return True
+    except Exception:  # noqa: BLE001 - strictly postcommit reporting only
+        return False
+
+
 def run_coordinated_local_update(
     *, approval: LocalReleaseApproval, risk: MachineRisk,
     hooks: ExistingUpdateHooks, outbox: LocalPulseOutbox,
@@ -88,17 +98,15 @@ def run_coordinated_local_update(
                     )
                 # A committed update must never be downgraded by an offline
                 # telemetry outbox, transient pulse failure or audit callback.
-                try:
-                    outbox.append(pulse("done", approval))
-                except Exception:
-                    pass  # telemetry is not install/rollback authority
+                _best_effort_completed_report(
+                    lambda: outbox.append(pulse("done", approval)),
+                )
                 return True
             finally:
                 if complete:
-                    try:
-                        hooks.action_after(operation, target, True)
-                    except Exception:
-                        pass  # preserve durable verified installation
+                    _best_effort_completed_report(
+                        lambda: hooks.action_after(operation, target, True),
+                    )
                 else:
                     hooks.action_after(operation, target, False)
     except (RuntimeError, ValueError, OSError):
@@ -110,9 +118,8 @@ def run_coordinated_local_update(
         raise
     finally:
         if complete:
-            try:
-                hooks.task_end(operation, target, True)
-            except Exception:
-                pass  # audit delivery cannot rewrite the native outcome
+            _best_effort_completed_report(
+                lambda: hooks.task_end(operation, target, True),
+            )
         else:
             hooks.task_end(operation, target, False)

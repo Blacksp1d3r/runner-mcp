@@ -31,11 +31,11 @@ from .local_update_approval import (
 )
 from .local_update_recovery import (
     LocalRecoveryError,
-    prepare_local_recovery,
-    rollback_local_release,
+    _fsync_dir,
     _read_regular,
     _write_once,
-    _fsync_dir,
+    prepare_local_recovery,
+    rollback_local_release,
 )
 from .self_update_install import PackageInstallError, SelfUpdatePackageInstaller
 

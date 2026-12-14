@@ -366,6 +366,11 @@ wait_starter_idle() {
     if [[ "$state" == inactive ]]; then return 0; fi
     sleep 1
   done
+  # These bounded categorical fields help diagnose timer re-arming without
+  # exposing the private unit, environment, paths or service journal.
+  systemctl --user show runner-mcp-local-update.service \
+    -p ActiveState -p SubState -p Result |
+    sed 's/^/B5_STARTER_IDLE_DIAG=/'
   echo 'B5_STARTER_IDLE=FAIL' >&2
   return 1
 }

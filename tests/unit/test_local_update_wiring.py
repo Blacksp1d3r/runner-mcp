@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +13,7 @@ from runner_mcp import local_update_interrupted_recovery as interrupted
 from runner_mcp import local_update_starter as starter
 from runner_mcp import tunnel_topology_heartbeat as heartbeat
 from runner_mcp.local_release_manifest import LocalReleaseProof
+from runner_mcp.local_update_approval import LocalReleaseApproval
 from runner_mcp.self_update import SelfUpdateJobState, SelfUpdateManager
 
 BASE = "a" * 40
@@ -280,3 +281,79 @@ def test_reboot_job_readback_does_not_interrupt_live_native_oneshot(
     manager._load_existing_jobs()
     assert manager._jobs[operation].state is SelfUpdateJobState.INTERRUPTED
     assert len(persistence) == 1
+
+
+@pytest.mark.parametrize("stored_state,grant_target,expected", [
+    ("completed", TARGET, True),
+    ("installing", TARGET, False),
+    ("failed", TARGET, False),
+    ("completed", BASE, False),
+])
+def test_consumed_grant_requires_exact_completed_receipt(
+    tmp_path, stored_state, grant_target, expected,
+):
+    config = tmp_path / "config"
+    jobs = config / "self-update-jobs"
+    jobs.mkdir(parents=True, mode=0o700)
+    job = jobs / f"{OPERATION}.json"
+    job.write_text(json.dumps({
+        "job_id": OPERATION, "commit": TARGET, "state": stored_state,
+    }))
+    job.chmod(0o600)
+    grant = LocalReleaseApproval(
+        project="runner-mcp", operation_id=OPERATION,
+        source_commit=BASE, source_version="0.1.249",
+        source_wheel_sha256="b" * 64, source_record_sha256="c" * 64,
+        target_commit=grant_target, target_version="0.1.250",
+        target_wheel_sha256="d" * 64, target_record_sha256="e" * 64,
+        risk_level="low", expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    proof = LocalReleaseProof(
+        source_revision=TARGET, artifact_digest="d" * 64,
+        record_sha256="e" * 64, build_version="0.1.250",
+        manifest_sha256="f" * 64, serving_epoch="1" * 32,
+        selected_loaded_code_sha256="2" * 64,
+    )
+    assert starter.completed_local_approval_is_already_loaded(
+        config, grant, proof,
+    ) is expected
+    job.chmod(0o666)
+    assert not starter.completed_local_approval_is_already_loaded(
+        config, grant, proof,
+    )
+
+
+def test_timer_second_tick_does_not_replay_consumed_root_grant(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    jobs = cfg / "self-update-jobs"
+    jobs.mkdir(parents=True, mode=0o700)
+    receipt = jobs / (OPERATION + ".json")
+    receipt.write_text(json.dumps({
+        "job_id": OPERATION, "commit": TARGET, "state": "completed",
+    }))
+    receipt.chmod(0o600)
+    grant = LocalReleaseApproval(
+        project="runner-mcp", operation_id=OPERATION,
+        source_commit=BASE, source_version="0.1.249",
+        source_wheel_sha256="b" * 64, source_record_sha256="c" * 64,
+        target_commit=TARGET, target_version="0.1.250",
+        target_wheel_sha256="d" * 64, target_record_sha256="e" * 64,
+        risk_level="low", expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    proof = LocalReleaseProof(
+        source_revision=TARGET, artifact_digest="d" * 64,
+        record_sha256="e" * 64, build_version="0.1.250",
+        manifest_sha256="f" * 64, serving_epoch="1" * 32,
+        selected_loaded_code_sha256="2" * 64,
+    )
+    monkeypatch.setattr(starter, "local_systemd_starter_ready", lambda: True)
+    monkeypatch.setattr(starter, "read_private_runtime",
+                        lambda _: (SimpleNamespace(), SimpleNamespace(), None))
+    monkeypatch.setattr(starter, "recover_interrupted_local_cutover",
+                        lambda *_, **__: 0)
+    monkeypatch.setattr(starter, "read_local_release_approval", lambda: grant)
+    monkeypatch.setattr(starter, "_starter_proof", lambda: proof)
+    monkeypatch.setattr(starter, "local_install_and_rollback_ready", lambda *_: True)
+    monkeypatch.setattr(starter, "current_loaded_service",
+                        lambda **_: pytest.fail("stale grant must not run native update"))
+    assert starter.run_local_starter_once(cfg) is None

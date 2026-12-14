@@ -7,6 +7,7 @@ The timer's operating units are installed by the F30 attended v9 bootstrap.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -42,6 +43,7 @@ from .local_update_approval import (
 )
 from .local_update_hooks import ExistingUpdateHooks, run_coordinated_local_update
 from .local_update_interrupted_recovery import recover_interrupted_local_cutover
+from .local_update_recovery import LocalRecoveryError, _read_regular
 from .local_update_telemetry import (
     CoordinationReply,
     LocalPulseOutbox,
@@ -360,6 +362,42 @@ def _confirm_restored_local_service(config_dir: Path, prior: LocalReleaseProof) 
         return False
 
 
+def completed_local_approval_is_already_loaded(
+    config_dir: Path, grant: LocalReleaseApproval, proof: LocalReleaseProof,
+) -> bool:
+    """A consumed root grant may remain on disk until the owner replaces it.
+
+    A scheduled second tick MUST be a harmless no-op only when the exact
+    previously authorized target is now the attested loaded release AND its
+    matching non-replayable job is durably COMPLETED. Unrelated or interrupted
+    grants remain denied. This never approves a new install.
+    """
+    if (
+        type(grant) is not LocalReleaseApproval
+        or type(proof) is not LocalReleaseProof
+        or grant.source_commit == proof.source_revision
+        or grant.target_commit != proof.source_revision
+        or grant.target_version != proof.build_version
+        or grant.target_wheel_sha256 != proof.artifact_digest
+        or grant.target_record_sha256 != proof.record_sha256
+    ):
+        return False
+    try:
+        job_path = config_dir / "self-update-jobs" / (grant.operation_id + ".json")
+        if job_path.is_symlink() or job_path.stat().st_uid != os.geteuid():
+            return False
+        raw, _ = _read_regular(job_path)
+        job = json.loads(raw)
+        return (
+            type(job) is dict
+            and job.get("job_id") == grant.operation_id
+            and job.get("commit") == grant.target_commit
+            and job.get("state") == "completed"
+        )
+    except (OSError, ValueError, UnicodeError, LocalRecoveryError):
+        return False
+
+
 def run_local_starter_once(config_dir: Path) -> bool | None:
     """Called ONLY by the existing user-systemd timer's independent oneshot.
 
@@ -382,10 +420,16 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
     if grant is None:
         return None  # no owner-released candidate; harmless timer tick
     proof = _starter_proof()
-    if proof is None or grant.source_commit != proof.source_revision:
-        raise LocalCutoverError("starter is not running from the serving release")
+    if proof is None:
+        raise LocalCutoverError("starter release proof unavailable")
     if not local_install_and_rollback_ready(config_dir, proof):
         raise LocalCutoverError("local update installer/rollback prerequisites unavailable")
+    if grant.source_commit != proof.source_revision:
+        if completed_local_approval_is_already_loaded(config_dir, grant, proof):
+            # The root-managed record remains authoritative and read-only.
+            # No rerun, no duplicate job and no FAILED oneshot on timer ticks.
+            return None
+        raise LocalCutoverError("starter is not running from the serving release")
     prior = Path(sys.executable).parents[2]
     dropin = fixed_local_dropin(config_dir, proof)
     if dropin is None:

@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# Disposable GitHub-hosted CI ONLY: two genuine user-systemd B5 updates.
+set -Eeuo pipefail
+if [[ "$GITHUB_ACTIONS" != true || "$RUNNER_ENVIRONMENT" != github-hosted ||
+      "$RUNNER_MCP_B5_CI_ONLY" != 1 || "$(id -u)" == 0 ||
+      "$(ps -p 1 -o comm=)" != systemd ||
+      "$RUNNER_TEMP" != /home/runner/work/_temp* ]]; then
+  echo 'B5_CI_DENIED: not disposable GitHub-hosted systemd' >&2
+  exit 1
+fi
+cd "$GITHUB_WORKSPACE"
+base_sha="$(git rev-parse HEAD)"
+test "$base_sha" = "$EXACT_PR_HEAD"
+test "$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" = 0.1.249
+root="$(mktemp -d "$RUNNER_TEMP/b5-disposable.XXXXXX")"
+unitdir="$HOME/.config/systemd/user"
+unit="$unitdir/runner-mcp.service"
+dropdir="$unitdir/runner-mcp.service.d"
+drop="$dropdir/zzzzz-f30-0249.conf"
+starter="$unitdir/runner-mcp-local-update.service"
+timer="$unitdir/runner-mcp-local-update.timer"
+owner=/etc/runner-mcp
+grant="$owner/local-release-approval.json"
+if [[ -e "$unit" || -L "$unit" || -e "$dropdir" ||
+      -e "$starter" || -e "$timer" || -e "$owner" || -L "$owner" ]]; then
+  echo 'B5_CI_DENIED: foreign user unit or root-grant store' >&2
+  exit 1
+fi
+cleanup() {
+  set +e
+  systemctl --user disable --now runner-mcp-local-update.timer >/dev/null 2>&1
+  systemctl --user stop runner-mcp-local-update.service runner-mcp.service >/dev/null 2>&1
+  rm -f -- "$unit" "$drop" "$starter" "$timer"
+  rmdir "$dropdir" >/dev/null 2>&1
+  systemctl --user daemon-reload >/dev/null 2>&1
+  sudo rm -f -- "$grant"
+  sudo rmdir "$owner" >/dev/null 2>&1
+  git config --global --unset-all "url.file://$root/origin.git.insteadOf" >/dev/null 2>&1
+  rm -rf -- "$root"
+}
+trap cleanup EXIT
+mkdir -p "$unitdir" "$dropdir"
+sudo systemctl start "user@$(id -u).service"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+systemctl --user show-environment >/dev/null
+git clone -q --bare "$GITHUB_WORKSPACE" "$root/origin.git"
+git -C "$root/origin.git" update-ref refs/heads/main "$base_sha"
+git -C "$root/origin.git" symbolic-ref HEAD refs/heads/main
+# Only this disposable HOME rewrites fetches: source control still verifies
+# its fixed canonical GitHub origin and the actual origin/main ancestry.
+git config --global "url.file://$root/origin.git.insteadOf" \
+  "https://github.com/Blacksp1d3r/runner-mcp.git"
+mkdir -p "$root/base-wheels" "$root/candidate-sources"
+python -m pip wheel --no-deps --no-build-isolation \
+  --wheel-dir "$root/base-wheels" "$GITHUB_WORKSPACE" >/dev/null
+test "$(find "$root/base-wheels" -maxdepth 1 -name '*.whl' | wc -l)" = 1
+base_wheel="$(find "$root/base-wheels" -maxdepth 1 -name '*.whl' -print -quit)"
+git clone -q "$root/origin.git" "$root/candidate-sources/edit"
+git -C "$root/candidate-sources/edit" config user.email disposable@example.invalid
+git -C "$root/candidate-sources/edit" config user.name 'Disposable B5 qualification'
+
+create_candidate() {
+  local scenario="$1" work="$root/candidate-sources/edit"
+  git -C "$work" checkout -q --detach "$base_sha"
+  python - "$work" "$scenario" <<'PY_EDIT'
+from pathlib import Path
+import sys
+repo, scenario = Path(sys.argv[1]), sys.argv[2]
+for name in ("pyproject.toml", "server.json", "glama.json", "src/runner_mcp/__init__.py"):
+    path = repo / name
+    text = path.read_text()
+    assert "0.1.249" in text
+    path.write_text(text.replace("0.1.249", "0.1.250"))
+if scenario == "broken":
+    path = repo / "src/runner_mcp/cli.py"
+    source = path.read_text()
+    needle = "    owner_port = _qualified_owner_serve_port(original_owner_port)\n"
+    assert source.count(needle) == 1
+    source = source.replace(
+        needle,
+        "    if os.environ.get('RUNNER_MCP_B5_CI_BROKEN') == 'true':\n"
+        "        raise RuntimeError('Disposable 0.250 intentionally unhealthy')\n" + needle,
+        1,
+    )
+    path.write_text(source)
+PY_EDIT
+  git -C "$work" add -A
+  git -C "$work" -c commit.gpgsign=false commit -qm "ci-only $scenario .250 candidate"
+  local sha
+  sha="$(git -C "$work" rev-parse HEAD)"
+  git -C "$root/origin.git" update-ref refs/heads/main "$sha"
+  mkdir -p "$root/$scenario-wheel"
+  python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$root/$scenario-wheel" "$work" >/dev/null
+  test "$(find "$root/$scenario-wheel" -maxdepth 1 -name '*.whl' | wc -l)" = 1
+  printf '%s\n' "$sha"
+}
+
+setup_scenario() {
+  local scenario="$1" dir="$root/$scenario"
+  local cfg="$dir/private" src="$dir/src/runner-mcp"
+  local release="$dir/releases/$base_sha"
+  mkdir -p "$dir/src" "$dir/releases"
+  git clone -q "$root/origin.git" "$src"
+  git -C "$src" remote set-url origin https://github.com/Blacksp1d3r/runner-mcp.git
+  git -C "$src" checkout -q --detach "$base_sha"
+  test -z "$(git -C "$src" status --porcelain)"
+  python - "$cfg" "$src" <<'PY_CONFIG'
+from pathlib import Path
+import sys
+from runner_mcp.onboarding import SetupAnswers, install_private_configuration
+cfg, checkout = map(Path, sys.argv[1:])
+install_private_configuration(
+    config_dir=cfg,
+    answers=SetupAnswers(
+        resource_url="http://127.0.0.1:8000/mcp",
+        auth_issuer="http://127.0.0.1:8000",
+        project_code="runner-mcp", project_name="Disposable B5",
+        repository="Blacksp1d3r/runner-mcp", project_root=checkout,
+    ),
+)
+PY_CONFIG
+  echo 'RUNNER_MCP_MACHINE_RISK=experiment' >> "$cfg/runner-mcp.env"
+  chmod 0600 "$cfg/runner-mcp.env"
+  mkdir -p "$release"
+  python -m venv --system-site-packages "$release/venv"
+  "$release/venv/bin/python" -m pip install -q --no-deps --no-index "$base_wheel"
+  "$release/venv/bin/python" - "$release" "$base_wheel" "$base_sha" <<'PY_MANIFEST'
+import hashlib, sys
+from pathlib import Path
+from runner_mcp.local_release_manifest import publish_release_manifest
+release, wheel, commit = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+package = next((release / "venv/lib").glob("python*/site-packages/runner_mcp"))
+digest = publish_release_manifest(
+    release_root=release, source_revision=commit, wheel=wheel,
+    installed_package=package,
+    expected_wheel_sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),
+)
+print("B5_DISPOSABLE_BASE_MANIFEST=" + digest, flush=True)
+PY_MANIFEST
+  "$release/venv/bin/python" -m runner_mcp.cli --config-dir "$cfg" test-profile add \
+    runner-mcp lint --preset custom --executable "$(command -v ruff)" \
+    --arg check --arg src/runner_mcp --timeout 120 >/dev/null
+  "$release/venv/bin/python" -m runner_mcp.cli --config-dir "$cfg" test-profile add \
+    runner-mcp unit --preset custom --executable "$(command -v pytest)" \
+    --arg=-q --arg tests/unit/test_local_update_route_b2.py --timeout 180 >/dev/null
+  "$release/venv/bin/python" -m runner_mcp.cli --config-dir "$cfg" emergency-stop on >/dev/null
+  printf 'BOOTSTRAP SELF UPDATE %s\n' "$base_sha" |
+    "$release/venv/bin/python" -m runner_mcp.cli --config-dir "$cfg" \
+      self-update-bootstrap "$base_sha" >/dev/null
+  printf 'UNLOCK\n' |
+    "$release/venv/bin/python" -m runner_mcp.cli --config-dir "$cfg" \
+      emergency-stop off >/dev/null
+  cat > "$unit" <<'UNIT_BASE'
+# Managed by Runner MCP autostart.
+[Unit]
+Description=Disposable Runner MCP baseline for B5
+[Service]
+Type=simple
+ExecStart=/usr/bin/false
+Restart=no
+[Install]
+WantedBy=default.target
+UNIT_BASE
+  cat > "$drop" <<UNIT_DROP
+# runner-mcp-local-release-v1
+[Service]
+ExecStart=
+ExecStart=$release/venv/bin/python -m runner_mcp.cli --config-dir $cfg serve --host 127.0.0.1 --port 8000
+Environment=RUNNER_MCP_B5_CI_BROKEN=true
+UNIT_DROP
+  cp "$drop" "$dir/original-dropin"
+  chmod 0600 "$drop"
+  cat > "$starter" <<UNIT_STARTER
+[Unit]
+Description=Disposable independent Runner MCP local update starter
+[Service]
+Type=oneshot
+ExecStart=$release/venv/bin/python -m runner_mcp.cli --config-dir $cfg local-update-once
+TimeoutStartSec=900
+UNIT_STARTER
+  cat > "$timer" <<'UNIT_TIMER'
+[Unit]
+Description=Disposable B5 automatic local updater
+[Timer]
+OnActiveSec=6s
+Unit=runner-mcp-local-update.service
+[Install]
+WantedBy=timers.target
+UNIT_TIMER
+  systemctl --user daemon-reload
+  systemctl --user enable --now runner-mcp.service >/dev/null
+  for i in {1..30}; do
+    if curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null; then break; fi
+    sleep 1
+  done
+  curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null
+}
+
+stage_approval() {
+  local scenario="$1" cfg="$2" commit="$3" operation="$4"
+  local wheel stage
+  wheel="$(find "$root/$scenario-wheel" -name '*.whl' -print -quit)"
+  stage="$cfg/self-update-install-artifacts/$operation/target"
+  mkdir -p "$stage"
+  chmod 0700 "$cfg/self-update-install-artifacts/$operation" "$stage"
+  cp -- "$wheel" "$stage/"
+  chmod 0600 "$stage"/*.whl
+  python - "$cfg" "$base_sha" "$commit" "$wheel" "$operation" "$root/approval.json" <<'PY_GRANT'
+import hashlib, json, sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from runner_mcp.local_update_approval import SCHEMA
+from runner_mcp.local_release_manifest import _wheel_record_digest
+cfg, old, target, wheel, operation, output = sys.argv[1:]
+wheel = Path(wheel)
+baseline = json.loads((Path(cfg).parent / "releases" / old / "release-manifest.json").read_text())
+doc = {
+    "schema": SCHEMA, "project": "runner-mcp", "operation_id": operation,
+    "source_commit": old, "source_version": "0.1.249",
+    "source_wheel_sha256": baseline["wheel_sha256"],
+    "source_record_sha256": baseline["record_sha256"],
+    "target_commit": target, "target_version": "0.1.250",
+    "target_wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+    "target_record_sha256": _wheel_record_digest(wheel),
+    "risk_level": "low",
+    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+}
+Path(output).write_text(json.dumps(doc, sort_keys=True) + "\n")
+PY_GRANT
+  sudo install -d -o 0 -g "$(id -g)" -m 0750 "$owner"
+  sudo install -o 0 -g "$(id -g)" -m 0640 "$root/approval.json" "$grant"
+  test "$(stat -c '%u:%a' "$grant")" = 0:640
+}
+
+run_case() {
+  local scenario="$1" commit="$2" op cfg terminal receipt
+  op="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+  echo "B5_DISPOSABLE_CASE=$scenario source=$base_sha target=$commit"
+  setup_scenario "$scenario"
+  cfg="$root/$scenario/private"
+  stage_approval "$scenario" "$cfg" "$commit" "$op"
+  # This is a genuine timer firing: NO direct invocation of local-update-once.
+  systemctl --user enable --now runner-mcp-local-update.timer >/dev/null
+  receipt="$cfg/self-update-jobs/$op.json"
+  terminal=""
+  for i in {1..300}; do
+    if [[ -f "$receipt" ]]; then
+      terminal="$(python - "$receipt" <<'PY_STATUS'
+import json,sys
+print(json.load(open(sys.argv[1])).get("state",""))
+PY_STATUS
+)"
+      case "$terminal" in completed|failed|interrupted) break ;; esac
+    fi
+    sleep 2
+  done
+  test -n "$terminal"
+  test "$(systemctl --user show runner-mcp.service -p MainPID --value)" -gt 1
+  curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null
+  if [[ "$scenario" == good ]]; then
+    test "$terminal" = completed
+    python - "$cfg" "$commit" <<'PY_GOOD'
+import json, sys
+from pathlib import Path
+cfg, commit = Path(sys.argv[1]), sys.argv[2]
+assert json.loads((cfg / "self-update-state.json").read_text())["commit"] == commit
+assert (cfg.parent / "releases" / commit / "release-manifest.json").is_file()
+PY_GOOD
+    echo 'B5_REAL_SYSTEMD_GOOD_0249_TO_0250=PASS'
+  else
+    test "$terminal" = failed
+    test "$(python - "$cfg" <<'PY_BAD'
+import json,sys
+from pathlib import Path
+print(json.loads((Path(sys.argv[1]) / "self-update-state.json").read_text())["commit"])
+PY_BAD
+)" = "$base_sha"
+    test "$(git -C "$root/$scenario/src/runner-mcp" rev-parse HEAD)" = "$base_sha"
+    cmp -s "$drop" "$root/$scenario/original-dropin"
+    echo 'B5_REAL_SYSTEMD_BROKEN_0250_ROLLBACK_0249=PASS'
+  fi
+  systemctl --user disable --now runner-mcp-local-update.timer >/dev/null
+  systemctl --user stop runner-mcp.service >/dev/null
+  rm -f "$unit" "$drop" "$starter" "$timer"
+  systemctl --user daemon-reload
+  sudo rm -f -- "$grant"
+  sudo rmdir "$owner"
+}
+good="$(create_candidate good)"
+run_case good "$good"
+bad="$(create_candidate broken)"
+run_case broken "$bad"
+echo 'B5_DISPOSABLE_SYSTEMD_TWO_CASE_GATE=PASS'

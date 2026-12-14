@@ -188,7 +188,12 @@ UNIT_STARTER
 [Unit]
 Description=Disposable B5 automatic local updater
 [Timer]
+# One harmless initial tick may precede the root-owned grant. The timer
+# must continue afterwards; re-running enable --now does not rearm a
+# one-shot OnActiveSec trigger.
 OnActiveSec=6s
+OnUnitInactiveSec=6s
+AccuracySec=1s
 Unit=runner-mcp-local-update.service
 [Install]
 WantedBy=timers.target

@@ -1,12 +1,8 @@
 """#341: B3 independent local per-release install / activation / rollback."""
 from __future__ import annotations
 
-import hashlib
-import os
-from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
+import subprocess
 
 import pytest
 
@@ -195,3 +191,11 @@ def test_pinned_target_wheel_required_before_creating_release(tmp_path):
             config_dir=config,
         )
     assert target.exists()
+
+
+
+def test_native_timeout_never_implies_safe_restart(monkeypatch):
+    def timeout(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd="systemctl", timeout=90)
+    with pytest.raises(effect.LocalNativeJobAmbiguous, match="ambiguous"):
+        effect._invoke_systemd(("restart", "runner-mcp.service"), runner=timeout)

@@ -190,6 +190,9 @@ WantedBy=timers.target
 UNIT_TIMER
   systemctl --user daemon-reload
   systemctl --user enable --now runner-mcp.service >/dev/null
+  # READY describes a REAL pre-existing scheduled oneshot; no candidate
+  # grant is needed. The timer may fire harmlessly with no approval.
+  systemctl --user enable --now runner-mcp-local-update.timer >/dev/null
   for i in {1..30}; do
     if curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null; then break; fi
     sleep 1
@@ -255,6 +258,17 @@ client = LocalMCPClient(
 status = client._call_tool("runtime_status", {})
 assert type(status) is dict, "runtime_status absent"
 assert status.get("version") == version, "loaded version differs"
+if status.get("local_release_manifest_verified") is not True:
+    # Disposable only: categorical diagnostics, never bearer or private paths.
+    fields = ("version", "installed_distribution_version",
+        "selected_loaded_code_observation_complete",
+        "selected_loaded_code_wheel_verified", "active_artifact_revision",
+        "active_release_manifest_sha256", "runtime_activation_aligned",
+        "self_update_ready", "local_update_binding_registered",
+        "local_update_capability_verified", "source_baseline_aligned")
+    print("B5_DISPOSABLE_PROVENANCE_DIAGNOSTIC=" + str({
+        field: status.get(field) for field in fields
+    }), flush=True)
 assert status.get("local_release_manifest_verified") is True, "manifest not observed"
 assert status.get("active_artifact_revision") == commit, "loaded commit differs"
 assert status.get("self_update_ready") is True, "autonomous updater not ready"

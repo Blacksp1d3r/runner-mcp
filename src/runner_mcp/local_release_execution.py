@@ -33,11 +33,16 @@ from .local_update_recovery import (
     LocalRecoveryError,
     prepare_local_recovery,
     rollback_local_release,
+    _read_regular,
+    _write_once,
+    _fsync_dir,
 )
 from .self_update_install import PackageInstallError, SelfUpdatePackageInstaller
 
 _SHA = re.compile(r"[a-f0-9]{40}\Z")
 _SERVICE = "runner-mcp.service"
+_STARTER_UNIT = "runner-mcp-local-update.service"
+_STARTER_MARKER = "# runner-mcp-local-starter-v1"
 _MARKER = "# runner-mcp-local-release-v1"
 
 
@@ -183,6 +188,52 @@ def _replace_dropin(
             os.close(fd)
     except (OSError, UnicodeError) as exc:
         raise LocalCutoverError("local drop-in switch failed") from exc
+
+
+
+def _replace_starter_unit(
+    unit_dropin: Path, *, old_python: Path, new_python: Path,
+) -> None:
+    """Rebind the existing independent timer to the newly loaded release.
+
+    The same B2 recovery snapshot protects this unit, drop-in and metadata.
+    """
+    starter = unit_dropin.parent.parent / _STARTER_UNIT
+    if (
+        starter.name != _STARTER_UNIT or starter.parent.name != "user"
+        or starter.is_symlink() or old_python == new_python
+        or not old_python.is_absolute() or not new_python.is_absolute()
+    ):
+        raise LocalCutoverError("local starter unit scope invalid")
+    try:
+        info = starter.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 8192
+        ):
+            raise LocalCutoverError("local starter unit owner/mode mismatch")
+        raw, mode = _read_regular(starter)
+        body = raw.decode("utf-8")
+        expected = f"ExecStart={old_python} -m runner_mcp.cli --config-dir "
+        if (
+            not body.startswith(_STARTER_MARKER + "\n")
+            or body.count("ExecStart=") != 1
+            or body.count(expected) != 1
+            or body.count(" local-update-once\n") != 1
+            or str(new_python) in body
+        ):
+            raise LocalCutoverError("local starter unit release binding mismatch")
+        changed = body.replace(
+            expected, f"ExecStart={new_python} -m runner_mcp.cli --config-dir ", 1,
+        ).encode()
+        temporary = starter.with_name(f".{starter.name}.prepared")
+        _write_once(temporary, changed, mode)
+        os.replace(temporary, starter)
+        _fsync_dir(starter.parent)
+        if _read_regular(starter)[0] != changed:
+            raise LocalCutoverError("new local starter bytes not verified")
+    except (OSError, UnicodeError, LocalRecoveryError) as exc:
+        raise LocalCutoverError("independent local starter rebind failed") from exc
 
 
 def _installed_package(previous: Path) -> Path:
@@ -415,6 +466,10 @@ def activate_or_rollback(
             raise LocalCutoverError("new local service generation not attested")
         # Only the independent actor may commit both baseline metadata files;
         # on any failure the preceding B2 snapshot restores the full pair.
+        _replace_starter_unit(
+            unit_dropin, old_python=old_python, new_python=new_python,
+        )
+        systemd(("daemon-reload",))
         commit_after_health()
         return True
     except LocalNativeJobAmbiguous:

@@ -119,6 +119,30 @@ def fixed_local_dropin(config_dir: Path, source: LocalReleaseProof) -> Path | No
         return None
 
 
+
+def fixed_local_starter_unit(config_dir: Path, source: LocalReleaseProof) -> Path | None:
+    """Fail closed if the independent timer points to an old release."""
+    try:
+        path = Path.home() / ".config" / "systemd" / "user" / STARTER_UNIT
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.geteuid():
+            return None
+        data = path.read_text(encoding="utf-8")
+        expected = (
+            f"ExecStart={Path(sys.executable)} -m runner_mcp.cli "
+            f"--config-dir {config_dir} local-update-once"
+        )
+        if (
+            not data.startswith("# runner-mcp-local-starter-v1\n")
+            or data.count("ExecStart=") != 1
+            or data.count(expected) != 1
+            or f"/releases/{source.source_revision}/venv/bin/python" not in expected
+        ):
+            return None
+        return path
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
 def local_install_and_rollback_ready(
     config_dir: Path, proof: LocalReleaseProof,
 ) -> bool:
@@ -128,7 +152,8 @@ def local_install_and_rollback_ready(
     if not local_systemd_starter_ready():
         return False
     dropin = fixed_local_dropin(config_dir, proof)
-    if dropin is None:
+    starter = fixed_local_starter_unit(config_dir, proof)
+    if dropin is None or starter is None:
         return False
     root = Path(sys.executable).parents[2]
     if root.name != proof.source_revision or not (root / "release-manifest.json").is_file():
@@ -138,6 +163,7 @@ def local_install_and_rollback_ready(
         config_dir / "self-update-state.json",
         config_dir / "self-update-compatibility.json",
         dropin,
+        starter,
     )
     try:
         return all(

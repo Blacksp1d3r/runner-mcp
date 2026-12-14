@@ -21,7 +21,7 @@ from .local_update_approval import LocalReleaseApproval, approval_matches_active
 _SCHEMA = "runner-mcp/local-recovery-snapshot/v1"
 _OPERATION = re.compile(r"[a-f0-9]{32}\Z")
 _MAX_FILE = 1 * 1024 * 1024
-_FILES = ("projects.yml", "self-update-state.json", "self-update-compatibility.json", "unit-dropin")
+_FILES = ("projects.yml", "self-update-state.json", "self-update-compatibility.json", "unit-dropin", "starter-unit")
 
 
 class LocalRecoveryError(RuntimeError):
@@ -110,6 +110,7 @@ def _fixed_paths(config_dir: Path, unit_dropin: Path) -> dict[str, Path]:
         "self-update-state.json": config_dir / "self-update-state.json",
         "self-update-compatibility.json": config_dir / "self-update-compatibility.json",
         "unit-dropin": unit_dropin,
+        "starter-unit": unit_dropin.parent.parent / "runner-mcp-local-update.service",
     }
 
 
@@ -138,7 +139,7 @@ def prepare_local_recovery(
     previous_proof: LocalReleaseProof, approval: LocalReleaseApproval,
     config_dir: Path, unit_dropin: Path,
 ) -> Path:
-    """Capture immutable prior release and all four exact local preimages.
+    """Capture immutable prior release and all five exact local preimages.
 
     Storage is under EXISTING SelfUpdatePackageInstaller.artifacts_root.
     The caller must stage this BEFORE changing any executable, unit or state.
@@ -200,7 +201,7 @@ def rollback_local_release(
     activate_existing_server: Callable[[], object],
     verify_restored_server: Callable[[LocalReleaseProof], bool],
 ) -> bool:
-    """Restore four preimages and restart the EXISTING service on failed health.
+    """Restore five preimages and restart the EXISTING service on failed health.
 
     This is synchronous and must run under a separate authorized local hook if
     the target Python generation no longer serves. Missing journal/old wheel,

@@ -507,13 +507,56 @@ def trigger_existing_local_starter(commit: str) -> dict[str, str]:
 
 
 
+def _running_starter_unit_properties(properties: dict[str, str]) -> bool:
+    """Distinguish a *running* Type=oneshot from a queued/finished unit.
+
+    A real systemd Type=oneshot is 'activating/start' for its entire
+    ExecStart invocation, not 'active'. The previous active-only check
+    misclassified a healthy in-flight native cutover as INTERRUPTED when
+    the target server constructed its new SelfUpdateManager, causing the
+    next timer tick to roll back an already running approved operation.
+    """
+    if properties.get("Id") != STARTER_UNIT:
+        return False
+    state = properties.get("ActiveState")
+    phase = properties.get("SubState")
+    pid_key = (
+        "ControlPID" if state == "activating" and phase == "start"
+        else "MainPID" if state == "active" and phase == "running"
+        else None
+    )
+    if pid_key is None:
+        return False
+    raw_pid = properties.get(pid_key, "")
+    if not raw_pid.isascii() or not raw_pid.isdecimal():
+        return False
+    return int(raw_pid) > 1
+
+
 def local_starter_oneshot_active() -> bool:
-    """Read-only: proves the existing independent oneshot currently executes."""
+    """Read-only authoritative evidence of an executing user-systemd starter.
+
+    Never treat merely 'enabled', 'queued', 'start-pre' or an exited oneshot
+    as authority to suppress crash recovery. A process-bearing active or
+    activating/start unit is required.
+    """
     try:
         job = subprocess.run(
-            ["systemctl", "--user", "show", "-p", "ActiveState", STARTER_UNIT],
+            [
+                "systemctl", "--user", "show",
+                "-p", "Id", "-p", "ActiveState", "-p", "SubState",
+                "-p", "ControlPID", "-p", "MainPID", STARTER_UNIT,
+            ],
             capture_output=True, text=True, timeout=5, check=False,
         )
-        return job.returncode == 0 and job.stdout.strip() == "ActiveState=active"
+        if job.returncode != 0 or len(job.stdout) > 512:
+            return False
+        properties: dict[str, str] = {}
+        for line in job.stdout.splitlines():
+            key, eq, value = line.partition("=")
+            if not eq or not key or key in properties:
+                return False
+            properties[key] = value
+        return _running_starter_unit_properties(properties)
     except (OSError, subprocess.SubprocessError):
         return False

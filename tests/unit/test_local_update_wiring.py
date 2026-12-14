@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from runner_mcp import local_update_starter as starter
-from runner_mcp import local_update_interrupted_recovery as interrupted
 from runner_mcp import local_fabric_observer as fabric
+from runner_mcp import local_update_interrupted_recovery as interrupted
+from runner_mcp import local_update_starter as starter
 from runner_mcp import tunnel_topology_heartbeat as heartbeat
 from runner_mcp.local_release_manifest import LocalReleaseProof
 

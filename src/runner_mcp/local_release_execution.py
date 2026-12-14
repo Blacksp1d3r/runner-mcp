@@ -12,10 +12,10 @@ import hashlib
 import os
 import re
 import shutil
-from contextlib import nullcontext
 import stat
 import subprocess
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 

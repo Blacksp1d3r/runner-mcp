@@ -106,7 +106,6 @@ from .fabric_agent_qualification import (
     run_fabric_agent_qualification_process,
 )
 from .fabric_bridge import FabricBridgeClient, FabricBridgeConfig, FabricBridgeError
-from .local_fabric_observer import emit_current_fabric_heartbeat
 from .fabric_live_overview import (
     FabricLiveOverviewError,
     run_fabric_live_overview_process,
@@ -120,6 +119,8 @@ from .github_runtime import (
 from .github_watcher import GitHubWatcherCursorStore
 from .host_integrity import HostIntegrityState, HostRuntimeIntegrityGate
 from .host_integrity_linux import LinuxJournalDiagnosticAdapter
+from .local_fabric_observer import emit_current_fabric_heartbeat
+from .local_update_starter import local_systemd_starter_ready, run_local_starter_once
 from .onboarding import (
     OnboardingError,
     default_config_dir,
@@ -141,7 +142,6 @@ from .retention_preview import RetentionPreviewPlanner
 from .retention_pruning import RetentionPruner
 from .runtime_smoke import run_autostart_runtime_smoke
 from .self_update import SelfUpdateManager, restart_pending_count
-from .local_update_starter import local_systemd_starter_ready, run_local_starter_once
 from .self_update_candidate_admission import OriginalTargetApproval
 from .self_update_install import OriginalCommittedActivation, install_recovery_state
 from .server import create_app

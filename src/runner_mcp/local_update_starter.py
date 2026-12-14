@@ -19,10 +19,14 @@ from uuid import uuid4
 
 from .bridge_mcp_executor import LocalMCPClient, LocalMCPConfig
 from .local_fabric_observer import (
-    _local_runtime_status, _process_observation, _systemd_properties,
+    _local_runtime_status,
+    _process_observation,
+    _systemd_properties,
 )
 from .local_release_execution import (
-    LocalCutoverError, LocalServiceReadback, run_independent_local_update,
+    LocalCutoverError,
+    LocalServiceReadback,
+    run_independent_local_update,
 )
 from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
 from .local_update_approval import (
@@ -35,10 +39,10 @@ from .local_update_approval import (
 from .local_update_hooks import ExistingUpdateHooks, run_coordinated_local_update
 from .local_update_interrupted_recovery import recover_interrupted_local_cutover
 from .local_update_telemetry import (
+    CoordinationReply,
     LocalPulseOutbox,
     LocalUpdatePulse,
     MachineRisk,
-    CoordinationReply,
 )
 from .onboarding import load_env_file, read_private_runtime
 

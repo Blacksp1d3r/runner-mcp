@@ -298,6 +298,7 @@ def test_consumed_grant_requires_exact_completed_receipt(
     job = jobs / f"{OPERATION}.json"
     job.write_text(json.dumps({
         "job_id": OPERATION, "commit": TARGET, "state": stored_state,
+        "finished_at": datetime.now(UTC).isoformat(),
     }))
     job.chmod(0o600)
     grant = LocalReleaseApproval(
@@ -330,6 +331,7 @@ def test_timer_second_tick_does_not_replay_consumed_root_grant(tmp_path, monkeyp
     receipt = jobs / (OPERATION + ".json")
     receipt.write_text(json.dumps({
         "job_id": OPERATION, "commit": TARGET, "state": "completed",
+        "finished_at": datetime.now(UTC).isoformat(),
     }))
     receipt.chmod(0o600)
     grant = LocalReleaseApproval(
@@ -357,3 +359,70 @@ def test_timer_second_tick_does_not_replay_consumed_root_grant(tmp_path, monkeyp
     monkeypatch.setattr(starter, "current_loaded_service",
                         lambda **_: pytest.fail("stale grant must not run native update"))
     assert starter.run_local_starter_once(cfg) is None
+
+
+@pytest.mark.parametrize("receipt_state,grant_target,healthy", [
+    ("failed", TARGET, True),
+    ("installing", TARGET, True),
+    ("failed", BASE, True),
+    ("completed", TARGET, True),
+    ("failed", TARGET, False),
+])
+def test_broken_candidate_terminal_grant_is_not_replayed(
+    tmp_path, monkeypatch, receipt_state, grant_target, healthy,
+):
+    cfg = tmp_path / "config"
+    jobs = cfg / "self-update-jobs"
+    jobs.mkdir(parents=True, mode=0o700)
+    receipt = jobs / (OPERATION + ".json")
+    receipt.write_text(json.dumps({
+        "job_id": OPERATION, "commit": TARGET, "state": receipt_state,
+        "finished_at": datetime.now(UTC).isoformat(),
+    }))
+    receipt.chmod(0o600)
+    grant = LocalReleaseApproval(
+        project="runner-mcp", operation_id=OPERATION,
+        source_commit=BASE, source_version="0.1.249",
+        source_wheel_sha256="b" * 64, source_record_sha256="c" * 64,
+        target_commit=grant_target, target_version="0.1.250",
+        target_wheel_sha256="d" * 64, target_record_sha256="e" * 64,
+        risk_level="low", expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    proof = LocalReleaseProof(
+        source_revision=BASE, artifact_digest="b" * 64,
+        record_sha256="c" * 64, build_version="0.1.249",
+        manifest_sha256="f" * 64, serving_epoch="1" * 32,
+        selected_loaded_code_sha256="2" * 64,
+    )
+    monkeypatch.setattr(starter, "local_systemd_starter_ready", lambda: True)
+    monkeypatch.setattr(starter, "read_private_runtime",
+                        lambda _: (SimpleNamespace(), SimpleNamespace(), None))
+    monkeypatch.setattr(starter, "recover_interrupted_local_cutover",
+                        lambda *_, **__: 0)
+    monkeypatch.setattr(starter, "read_local_release_approval", lambda: grant)
+    monkeypatch.setattr(starter, "_starter_proof", lambda: proof)
+    monkeypatch.setattr(starter, "local_install_and_rollback_ready", lambda *_: True)
+    observed = []
+    def loaded(**kwargs):
+        observed.append(kwargs)
+        if not healthy:
+            raise starter.LocalCutoverError("old server not healthy")
+        return SimpleNamespace(service_healthy=True)
+    monkeypatch.setattr(starter, "current_loaded_service", loaded)
+    if receipt_state == "failed" and grant_target == TARGET:
+        if healthy:
+            assert starter.run_local_starter_once(cfg) is False
+            assert observed[0]["expected_commit"] == BASE
+            assert observed[0]["expected_manifest"] == "f" * 64
+        else:
+            with pytest.raises(starter.LocalCutoverError):
+                starter.run_local_starter_once(cfg)
+    elif receipt_state == "completed" and grant_target == TARGET:
+        with pytest.raises(starter.LocalCutoverError):
+            starter.run_local_starter_once(cfg)
+        assert observed == []
+    else:
+        # Nonterminal/incorrectly bound journal does not bypass the ordinary
+        # update admission or falsely attest rollback. No local execution is
+        # tested from this fixture.
+        assert starter._terminal_local_grant_receipt(cfg, grant) is None

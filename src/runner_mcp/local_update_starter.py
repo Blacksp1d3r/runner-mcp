@@ -362,6 +362,36 @@ def _confirm_restored_local_service(config_dir: Path, prior: LocalReleaseProof) 
         return False
 
 
+def _terminal_local_grant_receipt(
+    config_dir: Path, grant: LocalReleaseApproval,
+) -> str | None:
+    """Read only the exact, protected and completed local job journal.
+
+    Never convert a queued/ongoing receipt or a forged operation into a
+    replay exemption. The original signed owner grant remains unchanged.
+    """
+    if type(grant) is not LocalReleaseApproval:
+        return None
+    try:
+        job_path = config_dir / "self-update-jobs" / (grant.operation_id + ".json")
+        if job_path.is_symlink() or job_path.stat().st_uid != os.geteuid():
+            return None
+        raw, _ = _read_regular(job_path)
+        job = json.loads(raw)
+        if (
+            type(job) is dict
+            and job.get("job_id") == grant.operation_id
+            and job.get("commit") == grant.target_commit
+            and job.get("state") in {"completed", "failed"}
+            and type(job.get("finished_at")) is str
+            and job["finished_at"]
+        ):
+            return str(job["state"])
+    except (OSError, ValueError, UnicodeError, LocalRecoveryError):
+        return None
+    return None
+
+
 def completed_local_approval_is_already_loaded(
     config_dir: Path, grant: LocalReleaseApproval, proof: LocalReleaseProof,
 ) -> bool:
@@ -382,20 +412,7 @@ def completed_local_approval_is_already_loaded(
         or grant.target_record_sha256 != proof.record_sha256
     ):
         return False
-    try:
-        job_path = config_dir / "self-update-jobs" / (grant.operation_id + ".json")
-        if job_path.is_symlink() or job_path.stat().st_uid != os.geteuid():
-            return False
-        raw, _ = _read_regular(job_path)
-        job = json.loads(raw)
-        return (
-            type(job) is dict
-            and job.get("job_id") == grant.operation_id
-            and job.get("commit") == grant.target_commit
-            and job.get("state") == "completed"
-        )
-    except (OSError, ValueError, UnicodeError, LocalRecoveryError):
-        return False
+    return _terminal_local_grant_receipt(config_dir, grant) == "completed"
 
 
 def run_local_starter_once(config_dir: Path) -> bool | None:
@@ -426,10 +443,32 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
         raise LocalCutoverError("local update installer/rollback prerequisites unavailable")
     if grant.source_commit != proof.source_revision:
         if completed_local_approval_is_already_loaded(config_dir, grant, proof):
-            # The root-managed record remains authoritative and read-only.
-            # No rerun, no duplicate job and no FAILED oneshot on timer ticks.
+            # An already COMMITTED grant is inert after a healthy new release.
             return None
         raise LocalCutoverError("starter is not running from the serving release")
+    consumed = _terminal_local_grant_receipt(config_dir, grant)
+    if consumed is not None:
+        if consumed != "failed":
+            # "completed" while the old source is still serving is NOT a
+            # verified update. Never treat it as an ordinary timer tick.
+            raise LocalCutoverError("completed grant does not match loaded target")
+        if (
+            grant.source_version != proof.build_version
+            or grant.source_wheel_sha256 != proof.artifact_digest
+            or grant.source_record_sha256 != proof.record_sha256
+        ):
+            raise LocalCutoverError("failed grant does not match restored source")
+        # A previous FAILED operation must not be reattempted on each timer
+        # tick. Only a genuinely restored and health-ACKed old generation
+        # permits a harmless no-op. Unknown/unhealthy => explicit DENY.
+        current_loaded_service(
+            config_dir=config_dir,
+            expected_commit=proof.source_revision,
+            expected_version=proof.build_version,
+            expected_manifest=proof.manifest_sha256,
+            timeout_seconds=12,
+        )
+        return False
     prior = Path(sys.executable).parents[2]
     dropin = fixed_local_dropin(config_dir, proof)
     if dropin is None:

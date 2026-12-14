@@ -416,7 +416,7 @@ for meta in sorted(jobs.glob("*.json"))[:20]:
         or "LocalRecoveryError" in line or "AssertionError" in line
     )]
     def public(line):
-        line = re.sub(r"/(?:home|tmp|run|var|etc)/[^\\s]+", "<masked>", line)
+        line = re.sub(r"/(?:home|tmp|run|var|etc)/[^\s]+", "<masked>", line)
         return line[:190]
     print("B5_CI_UNIT_FAILURE_DETAILS=" + repr(
         [public(line) for line in relevant[-30:]]), flush=True)

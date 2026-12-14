@@ -405,7 +405,7 @@ for meta in sorted(jobs.glob("*.json"))[:20]:
     safe = [line[:220] for line in lines if re.match(
         r"^(?:FAILED tests/unit/[A-Za-z0-9_./-]+::[A-Za-z0-9_\[\]-]+|"
         r"=+ (?:short test summary info|FAILURES|ERRORS) =+|"
-        r"E   (?:AssertionError|AttributeError|TypeError|ValueError|RuntimeError):)",
+        r"E   (?:AssertionError|AttributeError|TypeError|ValueError|RuntimeError|LocalRecoveryError):)",
         line)]
     print("B5_CI_UNIT_FAILING_TESTS=" + repr(safe[:12]), flush=True)
 PY_DIAG

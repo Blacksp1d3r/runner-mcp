@@ -368,7 +368,7 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
     # Existing hooks: preserved process-local callbacks, not a second issuer.
     from .audit import AuditEvent, AuditLogger, utc_timestamp
     from .build_identity import runner_mcp_build_identity
-        audit = AuditLogger(
+    audit = AuditLogger(
         settings.audit_log, build_identity=runner_mcp_build_identity(
             proof.build_version, source_revision=proof.source_revision,
         ),

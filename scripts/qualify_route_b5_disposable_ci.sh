@@ -365,6 +365,19 @@ PY_STATUS
     sleep 2
   done
   test -n "$terminal"
+  # On a failed disposable job print only allowlisted durable status fields.
+  # Never dump the private config, bearer, full journald or wheel paths.
+  if [[ "$terminal" == failed ]]; then
+    python - "$receipt" <<'PY_DIAG'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    job = json.load(handle)
+fields = ("state", "current_step", "error_category", "restart_required")
+print("B5_DISPOSABLE_JOB_DIAGNOSTIC=" + str({
+    name: job.get(name) for name in fields
+}), flush=True)
+PY_DIAG
+  fi
   new_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"
   test "$new_pid" -gt 1
   test "$new_pid" != "$old_pid"

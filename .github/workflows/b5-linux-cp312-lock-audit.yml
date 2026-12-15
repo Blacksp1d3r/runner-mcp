@@ -1,0 +1,176 @@
+name: B5 exact Linux CPython 3.12 wheel lock audit
+on:
+  push:
+    branches:
+      - ci/341-b5-wheel-lock-audit-20261215
+    paths:
+      - .github/workflows/b5-linux-cp312-lock-audit.yml
+permissions:
+  contents: read
+jobs:
+  exact-b5-wheel-hashes:
+    name: Audit 39 B5 wheels against original filenames and offline closure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact merged source (no credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 34d9660b089b3c3e9bf6b05da19bb287f47c19a9
+          persist-credentials: false
+      - name: Use exact B5 CPython 3.12.16
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12.16'
+      - name: Download only original B5-compatible wheels and verify complete transitive dependency closure
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python - <<'PY_B5_LOCK'
+          import hashlib, json, os, platform, subprocess, sys, tempfile, tomllib
+          from pathlib import Path
+          assert sys.platform == 'linux' and platform.machine() == 'x86_64'
+          assert sys.version_info[:3] == (3, 12, 16), sys.version
+          assert os.environ.get('GITHUB_SHA') != ''
+          pins = '''annotated-types==0.8.0
+          anyio==4.16.0
+          attrs==26.1.0
+          certifi==2026.11.20
+          cffi==2.1.1
+          click==8.5.1
+          cryptography==50.0.2
+          h11==0.16.0
+          httpcore2==2.18.1
+          httpcore==1.0.9
+          httpx2==2.18.1
+          httpx==0.29.0
+          idna==3.22
+          iniconfig==2.3.1
+          jsonschema-specifications==2025.9.1
+          jsonschema==4.26.0
+          mcp-types==2.3.0
+          mcp==2.3.0
+          opentelemetry-api==1.46.1
+          packaging==26.4
+          pluggy==1.7.0
+          pycparser==3.12
+          pydantic-core==2.50.5
+          pydantic==2.14.4
+          pygments==2.21.0
+          pyjwt==2.15.1
+          pytest==8.4.2
+          python-multipart==0.0.34
+          pyyaml==6.0.4
+          referencing==0.37.0
+          rpds-py==2026.9.1
+          ruff==0.17.7
+          setuptools==84.2.1
+          sse-starlette==3.8.0
+          starlette==0.52.1
+          truststore==0.10.5
+          typing-extensions==4.16.0
+          typing-inspection==0.4.5
+          uvicorn==0.57.0'''.splitlines()
+          original_wheels = set('''annotated_types-0.8.0-py3-none-any.whl
+          anyio-4.16.0-py3-none-any.whl
+          attrs-26.1.0-py3-none-any.whl
+          certifi-2026.11.20-py3-none-any.whl
+          cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+          click-8.5.1-py3-none-any.whl
+          cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl
+          h11-0.16.0-py3-none-any.whl
+          httpcore-1.0.9-py3-none-any.whl
+          httpcore2-2.18.1-py3-none-any.whl
+          httpx-0.29.0-py3-none-any.whl
+          httpx2-2.18.1-py3-none-any.whl
+          idna-3.22-py3-none-any.whl
+          iniconfig-2.3.1-py3-none-any.whl
+          jsonschema-4.26.0-py3-none-any.whl
+          jsonschema_specifications-2025.9.1-py3-none-any.whl
+          mcp-2.3.0-py3-none-any.whl
+          mcp_types-2.3.0-py3-none-any.whl
+          opentelemetry_api-1.46.1-py3-none-any.whl
+          packaging-26.4-py3-none-any.whl
+          pluggy-1.7.0-py3-none-any.whl
+          pycparser-3.12-py3-none-any.whl
+          pydantic-2.14.4-py3-none-any.whl
+          pydantic_core-2.50.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+          pygments-2.21.0-py3-none-any.whl
+          pyjwt-2.15.1-py3-none-any.whl
+          pytest-8.4.2-py3-none-any.whl
+          python_multipart-0.0.34-py3-none-any.whl
+          pyyaml-6.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+          referencing-0.37.0-py3-none-any.whl
+          rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+          ruff-0.17.7-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+          setuptools-84.2.1-py3-none-any.whl
+          sse_starlette-3.8.0-py3-none-any.whl
+          starlette-0.52.1-py3-none-any.whl
+          truststore-0.10.5-py3-none-any.whl
+          typing_extensions-4.16.0-py3-none-any.whl
+          typing_inspection-0.4.5-py3-none-any.whl
+          uvicorn-0.57.0-py3-none-any.whl'''.splitlines())
+          norm = lambda name: name.lower().replace('_', '-').replace('.', '-')
+          pinned = {line.partition('==')[0]: line.partition('==')[2] for line in pins}
+          assert len(pinned) == 39 == len(original_wheels)
+          with tempfile.TemporaryDirectory(prefix='b5-wheel-hashes-') as td:
+              wheel_dir = Path(td) / 'wheels'
+              wheel_dir.mkdir()
+              cmd = [sys.executable, '-m', 'pip', 'download', '--only-binary=:all:', '--no-deps', '--disable-pip-version-check', '--dest', str(wheel_dir), *pins]
+              subprocess.run(cmd, check=True)
+              wheel_files = sorted(wheel_dir.glob('*.whl'))
+              got = {path.name for path in wheel_files}
+              if got != original_wheels:
+                  raise RuntimeError('original B5 wheel filename mismatch: missing=' + repr(sorted(original_wheels-got)) + ' unexpected=' + repr(sorted(got-original_wheels)))
+              hashes = {}
+              for path in wheel_files:
+                  name = norm(path.name.split('-')[0])
+                  if name in hashes or name not in pinned or path.name.split('-')[1] != pinned[name]:
+                      raise RuntimeError('duplicate/changed/unexpected wheel: '+path.name)
+                  hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+              assert len(hashes) == 39 == len(pinned)
+              project = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']
+              assert project['name'] == 'aifordable-runner-mcp' and project['version'] == '0.1.249'
+              runtime_roots = project['dependencies']
+              dev_roots = project['optional-dependencies']['dev']
+              assert len(runtime_roots) == 7 and len(dev_roots) == 4
+              def resolve(roots, label):
+                  path = Path(td) / (label + '.json')
+                  args = [sys.executable, '-m', 'pip', 'install', '--dry-run', '--ignore-installed', '--no-index', '--only-binary=:all:', '--find-links', str(wheel_dir), '--report', str(path), *roots]
+                  subprocess.run(args, check=True)
+                  report = json.loads(path.read_text(encoding='utf-8'))
+                  selected = {norm(row['metadata']['name']): row['metadata']['version'] for row in report['install']}
+                  for name, ver in selected.items():
+                      if pinned.get(name) != ver: raise RuntimeError('B5 historical version mismatch '+name+'=='+ver)
+                  return set(selected)
+              runtime = resolve(runtime_roots, 'runtime')
+              all_names = resolve(runtime_roots + dev_roots, 'runtime-and-dev')
+              assert all_names == set(pinned), 'full transitive closure differs from B5: missing=' + repr(sorted(set(pinned) - all_names)) + ' unexpected=' + repr(sorted(all_names - set(pinned)))
+              dev = all_names - runtime
+              assert runtime.isdisjoint(dev) and len(runtime) + len(dev) == 39
+              content = '\n'.join([
+                  '# f30-runner-mcp-b5-lock-v1',
+                  '# source_commit=34d9660b089b3c3e9bf6b05da19bb287f47c19a9',
+                  '# b5_ci_run=49393113933',
+                  '# [runtime]',
+                  *(f'{name}=={pinned[name]} --hash=sha256:{hashes[name]}' for name in sorted(runtime)),
+                  '# [dev]',
+                  *(f'{name}=={pinned[name]} --hash=sha256:{hashes[name]}' for name in sorted(dev)),
+                  '',
+              ])
+              path = Path('f30-runner-mcp-b5-lock-v1.txt')
+              path.write_text(content, encoding='utf-8', newline='\n')
+              print('B5_LOCK_39_EXACT_WHEEL_FILENAMES_MATCH=PASS', flush=True)
+              print('B5_LOCK_TRANSITIVE_CLOSURE=PASS runtime='+str(len(runtime))+' dev='+str(len(dev)), flush=True)
+              print('B5_LOCK_FILE_BEGIN', flush=True)
+              print(content, end='', flush=True)
+              print('B5_LOCK_FILE_END', flush=True)
+              print('B5_LOCK_SHA256='+hashlib.sha256(path.read_bytes()).hexdigest(), flush=True)
+          PY_B5_LOCK
+      - name: Preserve single proven lock file for F30 handoff
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f30-runner-mcp-b5-lock-v1
+          path: f30-runner-mcp-b5-lock-v1.txt
+          if-no-files-found: error
+          retention-days: 7

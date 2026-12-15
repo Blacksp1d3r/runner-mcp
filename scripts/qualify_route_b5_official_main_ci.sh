@@ -127,7 +127,8 @@ stage_official_candidate() {
 }
 
 setup_scenario() {
-  local scenario="$1" dir="$root/$scenario"
+  local scenario="$1"
+  local dir="$root/$scenario"
   local cfg="$dir/private" src="$dir/src/runner-mcp"
   local release="$dir/releases/$base_sha"
   mkdir -p "$dir/src" "$dir/releases"

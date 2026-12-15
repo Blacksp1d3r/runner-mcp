@@ -9,6 +9,7 @@ No F35/A7/OriginalOwnerServePort or new resident controller is involved.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -243,6 +244,84 @@ def _installed_package(previous: Path) -> Path:
     return paths[0]
 
 
+def _reusable_failed_target(
+    *, approval: LocalReleaseApproval, previous: Path,
+    target: Path, artifacts_root: Path, config_dir: Path,
+) -> PreparedLocalRelease | None:
+    """Reuse only an EXACT already-prepared wheel following verified rollback.
+
+    A failed native activation intentionally retains its target slot. A
+    separate owner-approved operation may retry identical target bytes after
+    the owner removes a drill, but it MUST NOT bless an unrelated occupied
+    slot or reuse a partial install. The previous failure journal and B2
+    snapshot must tie the retained bytes to this very predecessor.
+    """
+    if not _safe_owner_dir(target) or target.is_symlink():
+        return None
+    try:
+        package = _installed_package(target)
+        observed = _release_material(target, package, approval.target_version)
+        if observed is None or (
+            observed[0].get("commit") != approval.target_commit
+            or observed[0].get("wheel_sha256") != approval.target_wheel_sha256
+            or observed[0].get("record_sha256") != approval.target_record_sha256
+        ):
+            return None
+        jobs = config_dir / "self-update-jobs"
+        if not _safe_owner_dir(jobs):
+            return None
+        receipts = sorted(jobs.glob("*.json"))
+        if len(receipts) > 256:
+            return None
+        for receipt in receipts:
+            if not re.fullmatch(r"[a-f0-9]{32}\.json", receipt.name):
+                continue
+            try:
+                job = json.loads(_read_regular(receipt)[0])
+                if (
+                    type(job) is not dict
+                    or job.get("job_id") != receipt.stem
+                    or job.get("commit") != approval.target_commit
+                    or job.get("state") != "failed"
+                    or not job.get("finished_at")
+                    or receipt.stem == approval.operation_id
+                ):
+                    continue
+                snapshot = (
+                    artifacts_root / receipt.stem
+                    / "local-recovery" / "snapshot.json"
+                )
+                document = __import__("json").loads(_read_regular(snapshot)[0])
+                old_version = document["previous_version"]
+                old = _release_material(
+                    previous, _installed_package(previous), old_version,
+                )
+                if (
+                    type(document) is dict
+                    and document.get("operation_id") == receipt.stem
+                    and document.get("previous_commit") == previous.name
+                    and old is not None
+                    and old[0].get("commit") == previous.name
+                    and document.get("previous_wheel_sha256") ==
+                    old[0].get("wheel_sha256")
+                    and document.get("previous_record_sha256") ==
+                    old[0].get("record_sha256")
+                    and document.get("previous_manifest_sha256") == old[2]
+                ):
+                    return PreparedLocalRelease(
+                        root=target, version=approval.target_version,
+                        commit=approval.target_commit,
+                        wheel_sha256=approval.target_wheel_sha256,
+                        record_sha256=approval.target_record_sha256,
+                        manifest_sha256=observed[2],
+                    )
+            except (OSError, KeyError, TypeError, ValueError, LocalRecoveryError):
+                continue
+    except (OSError, ValueError, TypeError, LocalCutoverError):
+        return None
+    return None
+
+
 def prepare_target_release(
     *, approval: LocalReleaseApproval, previous: Path,
     source_wheel: Path, artifacts_root: Path, config_dir: Path,
@@ -278,8 +357,6 @@ def prepare_target_release(
     ):
         raise LocalCutoverError("local release preflight denied")
     target = previous.parent / approval.target_commit
-    if target.exists() or target.is_symlink():
-        raise LocalCutoverError("target release slot already exists")
     if not source_wheel.is_absolute() or not source_wheel.is_relative_to(artifacts_root):
         raise LocalCutoverError("approved wheel not in existing installer custody")
     try:
@@ -294,6 +371,16 @@ def prepare_target_release(
     ):
         raise LocalCutoverError("candidate wheel/RECORD not owner-approved")
     old_package = _installed_package(previous)
+    if target.exists() or target.is_symlink():
+        # A previous FAILED target may be retried only after complete
+        # on-disk wheel/RECORD/manifest and B2 failure-snapshot readback.
+        reused = _reusable_failed_target(
+            approval=approval, previous=previous, target=target,
+            artifacts_root=artifacts_root, config_dir=config_dir,
+        )
+        if reused is None:
+            raise LocalCutoverError("target release slot already exists")
+        return reused
     target.mkdir(mode=0o700)
     step = "copy-venv"
     try:

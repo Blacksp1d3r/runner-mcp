@@ -224,6 +224,10 @@ def current_loaded_service(
                     and report.get("version") == expected_version
                     and report.get("active_artifact_revision") == expected_commit
                     and report.get("active_release_manifest_sha256") == expected_manifest
+                    and (
+                        tuple(int(p) for p in expected_version.split(".")) < (0, 1, 250)
+                        or report.get("rollback_drill_health_ok") is True
+                    )
                 ):
                     return LocalServiceReadback(
                         pid=pid, start_ticks=birth, version=expected_version,

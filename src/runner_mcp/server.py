@@ -189,6 +189,7 @@ from .known_project_catalog import (
     register_known_project as register_known_project_binding,
 )
 from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
+from .rollback_drill import rollback_drill_active
 from .local_update_approval import LocalApprovedUpdateExecution
 from .migration_jobs import MigrationJobError, MigrationJobRunner
 from .migration_planning import (
@@ -1181,6 +1182,18 @@ def build_mcp(
                 "serving_instance_epoch_authenticated": True,
                 "reply_source_host_verified": True,
             })
+        # A root-owner file can make an exact loaded experimental target
+        # unhealthy for a rollback exercise. It never grants an update.
+        # The independent starter requires this explicit positive readback
+        # for all .250+ targets, even when no exercise is provisioned.
+        safe["rollback_drill_health_ok"] = not (
+            type(local_release) is LocalReleaseProof
+            and local_approved_update_execution is not None
+            and rollback_drill_active(
+                settings.projects_config.parent,
+                loaded_commit=local_release.source_revision,
+            )
+        )
         return safe
 
     @mcp.tool()
@@ -4679,6 +4692,17 @@ def create_app(
     )
     transport_security = transport_security_for(settings.resource_url)
 
+    async def drill_gated_health(request: Request) -> JSONResponse:
+        """Only root's exact loaded-commit exercise can affect /healthz."""
+        if local_update_enabled:
+            current = local_serving_release()
+            if current is not None and rollback_drill_active(
+                settings.projects_config.parent,
+                loaded_commit=current.source_revision,
+            ):
+                return JSONResponse({"status": "unhealthy"}, status_code=503)
+        return await health(request)
+
     @asynccontextmanager
     async def lifespan(_: Starlette):
         nonlocal identity
@@ -4691,7 +4715,7 @@ def create_app(
             yield
     return Starlette(
         routes=[
-            Route("/healthz", health, methods=["GET"]),
+            Route("/healthz", drill_gated_health, methods=["GET"]),
             Mount(
                 "/",
                 app=mcp.streamable_http_app(

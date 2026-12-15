@@ -50,6 +50,13 @@ with zipfile.ZipFile(wheels[0]) as z:
     assert len(records) == 1
     assert len(z.read(records[0])) > 50
 PY_WHEEL
+  case "$version" in
+    249) expected_wheel_sha=1424c6d38610b7fd59069987571d70e760231fb4f8b337df22ef166713d6c753 ;;
+    250) expected_wheel_sha=b0eb51c5f5e6b45fbffc702ce20be9e3a44f4d9084cf3853dbad571bc0fae51a ;;
+    251) expected_wheel_sha=94714f8d164e5f2dbb00a3b3117f7b825209f272926d4adc2b6484efefe292eb ;;
+    252) expected_wheel_sha=35bfd163b37d247f029a65d82b9098efdb90ec5e385c91df0f17e3400cbd89bb ;;
+  esac
+  test "$(sha256sum "$dir/aifordable_runner_mcp-0.1.$version-py3-none-any.whl" | cut -d' ' -f1)" = "$expected_wheel_sha"
 done
 echo 'B5_OFFICIAL_CI_ARCHIVES_0249_0250_0251_0252=PASS'
 root="$(mktemp -d "$RUNNER_TEMP/b5-disposable.XXXXXX")"

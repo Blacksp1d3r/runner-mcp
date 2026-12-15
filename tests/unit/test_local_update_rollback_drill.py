@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -65,7 +64,7 @@ def test_drill_only_for_exact_loaded_commit_and_experiment(fixture):
     "uppercase-target", "extra-field", "duplicate-field", "untrusted-directory",
 ])
 def test_drill_denied_without_exact_owner_custody_and_schema(fixture, monkeypatch, mutate):
-    cfg, file, payload, now = fixture
+    _cfg, file, payload, now = fixture
     if mutate == "missing":
         file.unlink()
     elif mutate == "symlink":

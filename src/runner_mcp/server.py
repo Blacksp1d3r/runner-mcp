@@ -189,7 +189,6 @@ from .known_project_catalog import (
     register_known_project as register_known_project_binding,
 )
 from .local_release_manifest import LocalReleaseProof, observe_local_serving_release
-from .rollback_drill import rollback_drill_active
 from .local_update_approval import LocalApprovedUpdateExecution
 from .migration_jobs import MigrationJobError, MigrationJobRunner
 from .migration_planning import (
@@ -205,6 +204,7 @@ from .operational_safety import (
     SafetyConfigurationError,
 )
 from .operational_snapshot import bounded_operational_snapshot
+from .rollback_drill import rollback_drill_active
 from .self_update import SelfUpdateError, SelfUpdateManager
 from .self_update_candidate_admission import OriginalTargetApproval
 from .self_update_install import OriginalCommittedActivation

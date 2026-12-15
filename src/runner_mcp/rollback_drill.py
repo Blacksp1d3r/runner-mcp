@@ -15,8 +15,6 @@ import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .onboarding import load_env_file
-
 DRILL_PATH = Path("/etc/runner-mcp/rollback-drill.json")
 _TRUSTED_OWNER_UID = 0
 _MAX_BYTES = 512
@@ -50,6 +48,8 @@ def _owner_protected_directory(directory: Path) -> bool:
 def _experiment_risk(config_dir: Path) -> bool:
     """Reuse the existing registered machine risk, never an HTTP/CLI flag."""
     try:
+        from .onboarding import load_env_file
+
         env = config_dir / "runner-mcp.env"
         info = env.lstat()
         if (
@@ -132,8 +132,6 @@ def rollback_drill_active(
         if deadline.tzinfo is None or deadline.utcoffset() is None:
             return False
         current = now or datetime.now(UTC)
-        if current.tzinfo is None or current >= deadline:
-            return False
-        return True
+        return current.tzinfo is not None and current < deadline
     except (OSError, ValueError, TypeError, UnicodeError, OverflowError):
         return False

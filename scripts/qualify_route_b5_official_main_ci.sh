@@ -24,7 +24,7 @@ done
 test "$(git rev-parse "$B5_MAIN_0250^")" = "$B5_MAIN_0249"
 test "$(git rev-parse "$B5_MAIN_0251^")" = "$B5_MAIN_0250"
 test "$(git rev-parse "$B5_MAIN_0252^")" = "$B5_MAIN_0251"
-test "$B5_MAIN_ARCHIVES" = /home/runner/work/_temp/*
+[[ "$B5_MAIN_ARCHIVES" == /home/runner/work/_temp/* ]]
 for version in 249 250 251 252; do
   dir="$B5_MAIN_ARCHIVES/$version"
   test -d "$dir"

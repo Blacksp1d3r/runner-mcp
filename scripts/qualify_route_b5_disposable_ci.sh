@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable CI: two automatic successes plus independent broken rollback.
+# Disposable CI: two automatic successes, root-only drill rollback and retry.
 set -Eeuo pipefail
 if [[ "$GITHUB_ACTIONS" != true || "$RUNNER_ENVIRONMENT" != github-hosted ||
       "$RUNNER_MCP_B5_CI_ONLY" != 1 || "$(id -u)" == 0 ||
@@ -11,7 +11,14 @@ fi
 cd "$GITHUB_WORKSPACE"
 base_sha="$(git rev-parse HEAD)"
 test "$base_sha" = "$EXACT_PR_HEAD"
-test "$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" = 0.1.249
+read -r base_version candidate_version second_version < <(python - <<'PY_VERSIONS'
+import tomllib
+v = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+major, minor, patch = (int(x) for x in v.split("."))
+assert (major, minor) == (0, 1) and patch >= 250
+print(v, f"{major}.{minor}.{patch+1}", f"{major}.{minor}.{patch+2}")
+PY_VERSIONS
+)
 root="$(mktemp -d "$RUNNER_TEMP/b5-disposable.XXXXXX")"
 unitdir="$HOME/.config/systemd/user"
 unit="$unitdir/runner-mcp.service"
@@ -21,6 +28,7 @@ starter="$unitdir/runner-mcp-local-update.service"
 timer="$unitdir/runner-mcp-local-update.timer"
 owner=/etc/runner-mcp
 grant="$owner/local-release-approval.json"
+drill="$owner/rollback-drill.json"
 if [[ -e "$unit" || -L "$unit" || -e "$dropdir" ||
       -e "$starter" || -e "$timer" || -e "$owner" || -L "$owner" ]]; then
   echo 'B5_CI_DENIED: foreign user unit or root-grant store' >&2
@@ -37,7 +45,7 @@ cleanup() {
   rm -f -- "$unit" "$drop" "$starter" "$timer"
   rmdir "$dropdir" >/dev/null 2>&1
   systemctl --user daemon-reload >/dev/null 2>&1
-  sudo rm -f -- "$grant"
+  sudo rm -f -- "$grant" "$drill"
   sudo rmdir "$owner" >/dev/null 2>&1
   git config --global --unset-all "url.file://$root/origin.git.insteadOf" >/dev/null 2>&1
   rm -rf -- "$root"
@@ -78,18 +86,6 @@ for name in ("pyproject.toml", "server.json", "glama.json", "src/runner_mcp/__in
     text = path.read_text()
     assert from_version in text
     path.write_text(text.replace(from_version, to_version))
-if scenario == "broken":
-    path = repo / "src/runner_mcp/cli.py"
-    source = path.read_text()
-    needle = "    owner_port = _qualified_owner_serve_port(original_owner_port)\n"
-    assert source.count(needle) == 1
-    source = source.replace(
-        needle,
-        "    if os.environ.get('RUNNER_MCP_B5_CI_BROKEN') == 'true':\n"
-        "        raise RuntimeError('Disposable 0.250 intentionally unhealthy')\n" + needle,
-        1,
-    )
-    path.write_text(source)
 PY_EDIT
   git -C "$work" add -A
   git -C "$work" -c commit.gpgsign=false commit -qm "ci-only $scenario $to_version candidate"
@@ -177,7 +173,6 @@ UNIT_BASE
 [Service]
 ExecStart=
 ExecStart=$release/venv/bin/python -m runner_mcp.cli --config-dir $cfg serve --host 127.0.0.1 --port 8000
-Environment=RUNNER_MCP_B5_CI_BROKEN=true
 Environment=RUNNER_MCP_B5_CI_DIAGNOSTIC=1
 UNIT_DROP
   cp "$drop" "$dir/original-dropin"
@@ -382,10 +377,28 @@ run_case() {
   setup_scenario "$scenario"
   cfg="$root/$scenario/private"
   # Approval channel can be absent while the updater is already READY.
-  verify_live_status "$cfg" "$base_sha" "0.1.249"
+  verify_live_status "$cfg" "$base_sha" "$base_version"
   old_pid="$(systemctl --user show runner-mcp.service -p MainPID --value)"
   test "$old_pid" -gt 1
-  stage_approval "$scenario" "$cfg" "$base_sha" "$commit" "$op" "0.1.249" "0.1.250"
+  stage_approval "$scenario" "$cfg" "$base_sha" "$commit" "$op" "$base_version" "$candidate_version"
+  if [[ "$scenario" == broken ]]; then
+    # Candidate is healthy on disk; only the root-owned exact-commit
+    # drill makes the *loaded* version unhealthy after activation.
+    python - "$commit" "$root/rollback-drill.json" <<'PY_DRILL'
+import json, sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+Path(sys.argv[2]).write_text(json.dumps({
+    "project": "runner-mcp",
+    "target_commit": sys.argv[1],
+    "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat().replace(
+        "+00:00", "Z",
+    ),
+}, sort_keys=True) + "\n")
+PY_DRILL
+    sudo install -o 0 -g "$(id -g)" -m 0640 "$root/rollback-drill.json" "$drill"
+    test "$(stat -c '%u:%a' "$drill")" = 0:640
+  fi
   # This is a genuine timer firing: NO direct invocation of local-update-once.
   systemctl --user enable --now runner-mcp-local-update.timer >/dev/null
   receipt="$cfg/self-update-jobs/$op.json"
@@ -469,7 +482,7 @@ PY_DIAG
   curl --silent --fail http://127.0.0.1:8000/healthz >/dev/null
   if [[ "$scenario" == good ]]; then
     test "$terminal" = completed
-    verify_live_status "$cfg" "$commit" "0.1.250"
+    verify_live_status "$cfg" "$commit" "$candidate_version"
     python - "$cfg" "$commit" <<'PY_GOOD'
 import json, sys
 from pathlib import Path
@@ -478,15 +491,15 @@ assert json.loads((cfg / "self-update-state.json").read_text())["commit"] == com
 assert (cfg.parent / "releases" / commit / "release-manifest.json").is_file()
 PY_GOOD
     wait_starter_idle
-    verify_starter_binding "$cfg" "$commit" "0.1.250"
-    echo 'B5_REAL_SYSTEMD_GOOD_0249_TO_0250=PASS'
+    verify_starter_binding "$cfg" "$commit" "$candidate_version"
+    echo 'B5_REAL_SYSTEMD_GOOD_BASE_TO_FIRST=PASS'
     # A *second* timer-owned real update, from the newly active .250
     # executable, to a different owner-granted .251 candidate.
     local next second_op second_receipt second_terminal
-    next="$(create_candidate next "0.1.250" "0.1.251" "$commit")"
+    next="$(create_candidate next "$candidate_version" "$second_version" "$commit")"
     test "$(git -C "$root/origin.git" rev-parse "$next^")" = "$commit"
     second_op="$(python -c 'import secrets; print(secrets.token_hex(16))')"
-    stage_approval next "$cfg" "$commit" "$next" "$second_op" "0.1.250" "0.1.251"
+    stage_approval next "$cfg" "$commit" "$next" "$second_op" "$candidate_version" "$second_version"
     second_receipt="$cfg/self-update-jobs/$second_op.json"
     second_terminal=""
     for i in {1..300}; do
@@ -501,7 +514,7 @@ PY_SECOND
       sleep 2
     done
     test "$second_terminal" = completed
-    verify_live_status "$cfg" "$next" "0.1.251"
+    verify_live_status "$cfg" "$next" "$second_version"
     test "$(python - "$cfg" <<'PY_NEXT'
 import json,sys
 from pathlib import Path
@@ -510,11 +523,11 @@ PY_NEXT
 )" = "$next"
     test -f "$root/good/releases/$next/release-manifest.json"
     wait_starter_idle
-    verify_starter_binding "$cfg" "$next" "0.1.251"
-    echo 'B5_REAL_SYSTEMD_SECOND_0250_TO_0251=PASS'
+    verify_starter_binding "$cfg" "$next" "$second_version"
+    echo 'B5_REAL_SYSTEMD_SECOND_FIRST_TO_SECOND=PASS'
   else
     test "$terminal" = failed
-    verify_live_status "$cfg" "$base_sha" "0.1.249"
+    verify_live_status "$cfg" "$base_sha" "$base_version"
     test "$(python - "$cfg" <<'PY_BAD'
 import json,sys
 from pathlib import Path
@@ -524,18 +537,42 @@ PY_BAD
     test "$(git -C "$root/$scenario/src/runner-mcp" rev-parse HEAD)" = "$base_sha"
     cmp -s "$drop" "$root/$scenario/original-dropin"
     wait_starter_idle
-    verify_starter_binding "$cfg" "$base_sha" "0.1.249"
-    echo 'B5_REAL_SYSTEMD_BROKEN_0250_ROLLBACK_0249=PASS'
+    verify_starter_binding "$cfg" "$base_sha" "$base_version"
+    echo 'B5_REAL_SYSTEMD_ROOT_DRILL_ROLLBACK=PASS'
+    # Removing a root drill allows a NEW owner-granted operation with the
+    # exact retained, previously FAILED and fully verified target wheel.
+    sudo rm -f -- "$drill"
+    local retry_op retry_receipt retry_terminal
+    retry_op="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+    stage_approval "$scenario" "$cfg" "$base_sha" "$commit" "$retry_op" "$base_version" "$candidate_version"
+    retry_receipt="$cfg/self-update-jobs/$retry_op.json"
+    retry_terminal=""
+    for i in {1..300}; do
+      if [[ -f "$retry_receipt" ]]; then
+        retry_terminal="$(python - "$retry_receipt" <<'PY_RETRY'
+import json,sys
+print(json.load(open(sys.argv[1])).get("state",""))
+PY_RETRY
+)"
+        case "$retry_terminal" in completed|failed) break ;; esac
+      fi
+      sleep 2
+    done
+    test "$retry_terminal" = completed
+    verify_live_status "$cfg" "$commit" "$candidate_version"
+    wait_starter_idle
+    verify_starter_binding "$cfg" "$commit" "$candidate_version"
+    echo 'B5_REAL_SYSTEMD_ROOT_DRILL_REMOVED_SAME_WHEEL_RETRY=PASS'
   fi
   systemctl --user disable --now runner-mcp-local-update.timer >/dev/null
   systemctl --user stop runner-mcp.service >/dev/null
   rm -f "$unit" "$drop" "$starter" "$timer"
   systemctl --user daemon-reload
-  sudo rm -f -- "$grant"
+  sudo rm -f -- "$grant" "$drill"
   sudo rmdir "$owner"
 }
-good="$(create_candidate good "0.1.249" "0.1.250" "$base_sha")"
+good="$(create_candidate good "$base_version" "$candidate_version" "$base_sha")"
 run_case good "$good"
-bad="$(create_candidate broken "0.1.249" "0.1.250" "$base_sha")"
+bad="$(create_candidate broken "$base_version" "$candidate_version" "$base_sha")"
 run_case broken "$bad"
-echo 'B5_DISPOSABLE_SYSTEMD_THREE_TRANSITION_GATE=PASS'
+echo 'B5_DISPOSABLE_SYSTEMD_DRILL_AND_RETRY_GATE=PASS'

@@ -648,6 +648,20 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
         if status["state"] == "completed":
             return True
         if status["state"] == "failed":
+            from .local_release_execution import verified_failed_before_cutover
+            if verified_failed_before_cutover(
+                config_dir=config_dir, approval=grant, previous_proof=proof,
+                source_root=manager._project_config().root,
+                unit_dropin=dropin,
+                read_original=lambda: current_loaded_service(
+                    config_dir=config_dir,
+                    expected_commit=proof.source_revision,
+                    expected_version=proof.build_version,
+                    expected_manifest=proof.manifest_sha256,
+                    timeout_seconds=12,
+                ),
+            ):
+                return "failed-before-cutover"
             if verified_failed_local_rollback(
                 config_dir, grant, proof,
                 unit_dropin=dropin, source_root=manager._project_config().root,

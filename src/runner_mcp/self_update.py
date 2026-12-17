@@ -1509,7 +1509,22 @@ class SelfUpdateManager:
                 job_id, state=SelfUpdateJobState.COMPLETED,
                 finished_at=_utc_now(), current_step=None, restart_required=False,
             )
-        except (SelfUpdateError, RuntimeError, TypeError, ValueError, OSError):
+        except (SelfUpdateError, RuntimeError, TypeError, ValueError, OSError) as exc:
+            last = getattr(self, "_last_local_validation", ("unknown", "unknown"))
+            profile, check_id = last if (
+                type(last) is tuple and len(last) == 2
+                and last[0] in {"lint", "unit"}
+                and type(last[1]) is str
+                and re.fullmatch(r"[a-f0-9]{32}", last[1])
+            ) else ("unknown", "unknown")
+            print(
+                "LOCAL_UPDATE_JOB_FAILURE=FAILED"
+                + " stage=locally-approved-install"
+                + " exception_type=" + type(exc).__name__
+                + " update_job_id=" + job_id
+                + " check=" + profile + " check_job_id=" + check_id,
+                flush=True,
+            )
             self._set_job(
                 job_id, state=SelfUpdateJobState.FAILED,
                 finished_at=_utc_now(), current_step=None,
@@ -1609,6 +1624,11 @@ class SelfUpdateManager:
         timeout = int(metadata["timeout_seconds"])
         started = self.tests.start_test(SELF_PROJECT, profile)
         job_id = str(started["job_id"])
+        # Bounded identifiers only: never copy test stdout or private argv.
+        self._last_local_validation = (
+            profile if profile in {"lint", "unit"} else "unknown",
+            job_id if re.fullmatch(r"[0-9a-f]{32}", job_id) else "unknown",
+        )
         deadline = time.monotonic() + min(3_900, timeout + 300)
         while time.monotonic() < deadline:
             status = self.tests.job_status(job_id)

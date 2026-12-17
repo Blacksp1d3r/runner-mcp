@@ -2034,6 +2034,9 @@ def cmd_local_update_once(args: argparse.Namespace) -> int:
     if result is True:
         print("LOCAL_UPDATE_STARTER=COMPLETED_DURABLE_ACK")
         return 0
+    if result == "failed-before-cutover":
+        print("LOCAL_UPDATE_STARTER=FAILED_BEFORE_CUTOVER")
+        return 0
     # False is returned ONLY after old-generation restoration/health readback
     # (including recovered interrupted cutovers). The durable native job
     # remains FAILED. Do not poison the recurring systemd timer with an

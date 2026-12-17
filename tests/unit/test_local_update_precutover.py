@@ -71,12 +71,15 @@ def _receipt(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         effect, "independent_from_server", lambda _pid: True,
     )
+    current = {"commit": OLD}
     monkeypatch.setattr(
         __import__("runner_mcp.source_control", fromlist=["clean_head"]),
-        "clean_head", lambda _root: {"commit": OLD},
+        "clean_head", lambda _root: dict(current),
     )
     manager.tests = SimpleNamespace(project_source_guard=lambda _p: nullcontext())
-    manager.source = SimpleNamespace(sync_project_main_commit=lambda *_a: None)
+    manager.source = SimpleNamespace(
+        sync_project_main_commit=lambda _project, commit: current.update(commit=commit),
+    )
     manager._project_config = lambda: SimpleNamespace(root=source)
     manager._compatibility_record = lambda: {"schema": "same"}
 

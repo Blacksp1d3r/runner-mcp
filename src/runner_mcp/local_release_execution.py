@@ -32,8 +32,8 @@ from .local_update_approval import (
 )
 from .local_update_recovery import (
     LocalRecoveryError,
-    _fsync_dir,
     _fixed_paths,
+    _fsync_dir,
     _read_regular,
     _write_once,
     prepare_local_recovery,

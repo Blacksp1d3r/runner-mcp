@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 from check_kop_header import COMMENTS, SKIP_DIRS, first_comment, validate
@@ -162,7 +162,7 @@ def add(path: str, purpose: str, version: str, program: str | None) -> str:
     purpose = clean_text("Doel", purpose)
     program = clean_text("Programma", program or target.stem)
     header = (f"KOP | Eigenaar: {owner} | Project: {project} | Programma: {program} | "
-              f"Aangemaakt in versie: {version} | Datum: {date.today().isoformat()} | "
+              f"Aangemaakt in versie: {version} | Datum: {datetime.now(UTC).date().isoformat()} | "
               f"Doel: {purpose}")
     if re.search(rb"(?i)(do not edit|@generated|auto-generated)", original[:1024]):
         raise Refused("gegenereerde broncode mag niet worden aangepast")

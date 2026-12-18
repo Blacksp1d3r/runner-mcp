@@ -32,6 +32,7 @@ from .local_update_approval import (
 )
 from .local_update_recovery import (
     LocalRecoveryError,
+    _fixed_paths,
     _fsync_dir,
     _read_regular,
     _write_once,
@@ -53,6 +54,10 @@ class LocalCutoverError(RuntimeError):
 
 class LocalNativeJobAmbiguous(LocalCutoverError):
     """systemd operation may still be running; do NOT issue another restart."""
+
+
+class LocalFailedBeforeCutover(LocalCutoverError):
+    """A failed check left the existing source, units, metadata and PID unchanged."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,6 +586,168 @@ def activate_or_rollback(
 
 
 
+
+_PRE_CUTOVER_SCHEMA = "runner-mcp/local-failed-before-cutover/v1"
+_PRE_CUTOVER_PHASES = frozenset({"preflight", "source-sync", "lint", "unit", "wheel", "prepare"})
+
+
+def _pre_cutover_images(config_dir: Path, dropin: Path) -> dict[str, tuple[bytes, int]]:
+    """Read the same five protected preimages already used by B2."""
+    return {
+        name: _read_regular(path)
+        for name, path in _fixed_paths(config_dir, dropin).items()
+    }
+
+
+def _verified_unchanged_source_and_service(
+    *, source_root: Path, previous_proof: LocalReleaseProof,
+    previous_service: LocalServiceReadback,
+    read_restored: Callable[[], LocalServiceReadback],
+) -> bool:
+    from .source_control import clean_head
+
+    try:
+        if clean_head(source_root)["commit"] != previous_proof.source_revision:
+            return False
+        active = read_restored()
+        return (
+            type(active) is LocalServiceReadback
+            and active.pid == previous_service.pid
+            and active.start_ticks == previous_service.start_ticks
+            and active.version == previous_proof.build_version
+            and active.commit == previous_proof.source_revision
+            and active.manifest_sha256 == previous_proof.manifest_sha256
+            and active.service_healthy is True
+            and active.loaded_manifest_verified is True
+            and active.durable_ack is True
+        )
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def _write_failed_before_cutover(
+    *, manager: object, approval: LocalReleaseApproval, stage: str,
+    exc: Exception, source_root: Path, unit_dropin: Path,
+    previous_proof: LocalReleaseProof, previous_service: LocalServiceReadback,
+    read_restored: Callable[[], LocalServiceReadback],
+    preimages: dict[str, tuple[bytes, int]],
+) -> bool:
+    """Store a bounded, private receipt only AFTER verifying no cutover happened."""
+    if stage not in _PRE_CUTOVER_PHASES:
+        return False
+    root = manager._package_installer.artifacts_root / approval.operation_id
+    if (
+        not _safe_owner_dir(root)
+        or (root / "local-recovery").exists()
+        or (root / "local-recovery").is_symlink()
+        or (root / "failed-before-cutover.json").exists()
+        or (root / "failed-before-cutover.json").is_symlink()
+    ):
+        return False
+    try:
+        paths = _fixed_paths(manager.config_dir, unit_dropin)
+        if set(preimages) != set(paths) or any(
+            _read_regular(path) != preimages[key]
+            for key, path in paths.items()
+        ):
+            return False
+        if not _verified_unchanged_source_and_service(
+            source_root=source_root, previous_proof=previous_proof,
+            previous_service=previous_service, read_restored=read_restored,
+        ):
+            return False
+        last = getattr(manager, "_last_local_validation", ())
+        profile, check_id = last if (
+            type(last) is tuple and len(last) == 2
+            and last[0] in {"lint", "unit"}
+            and type(last[1]) is str
+            and re.fullmatch(r"[0-9a-f]{32}", last[1])
+        ) else ("unknown", "unknown")
+        record = {
+            "schema": _PRE_CUTOVER_SCHEMA,
+            "operation_id": approval.operation_id,
+            "source_commit": previous_proof.source_revision,
+            "source_version": previous_proof.build_version,
+            "source_manifest_sha256": previous_proof.manifest_sha256,
+            "original_pid": previous_service.pid,
+            "original_start_ticks": previous_service.start_ticks,
+            "failed_stage": stage,
+            "exception_type": type(exc).__name__,
+            "check": profile,
+            "check_job_id": check_id,
+            "preimages": {
+                key: {"sha256": hashlib.sha256(raw).hexdigest(), "mode": mode}
+                for key, (raw, mode) in preimages.items()
+            },
+        }
+        raw = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        _write_once(root / "failed-before-cutover.json", raw, 0o600)
+        return True
+    except (OSError, ValueError, TypeError, LocalRecoveryError, AttributeError):
+        return False
+
+
+def verified_failed_before_cutover(
+    *, config_dir: Path, approval: LocalReleaseApproval,
+    previous_proof: LocalReleaseProof, source_root: Path,
+    unit_dropin: Path, read_original: Callable[[], LocalServiceReadback],
+) -> bool:
+    """Revalidate the durable pre-cutover receipt, exact files and SAME live PID."""
+    root = config_dir / "self-update-install-artifacts" / approval.operation_id
+    if not _safe_owner_dir(root):
+        return False
+    try:
+        if (root / "local-recovery").exists() or (root / "local-recovery").is_symlink():
+            return False
+        path = root / "failed-before-cutover.json"
+        raw, mode = _read_regular(path)
+        if mode != 0o600:
+            return False
+        data = json.loads(raw)
+        paths = _fixed_paths(config_dir, unit_dropin)
+        if (
+            type(data) is not dict
+            or data.get("schema") != _PRE_CUTOVER_SCHEMA
+            or data.get("operation_id") != approval.operation_id
+            or data.get("source_commit") != previous_proof.source_revision
+            or data.get("source_version") != previous_proof.build_version
+            or data.get("source_manifest_sha256") != previous_proof.manifest_sha256
+            or data.get("failed_stage") not in _PRE_CUTOVER_PHASES
+            or type(data.get("preimages")) is not dict
+            or set(data["preimages"]) != set(paths)
+            or type(data.get("original_pid")) is not int
+            or type(data.get("original_start_ticks")) is not int
+        ):
+            return False
+        for key, source in paths.items():
+            saved = data["preimages"][key]
+            content, current_mode = _read_regular(source)
+            if (
+                type(saved) is not dict
+                or set(saved) != {"sha256", "mode"}
+                or saved["sha256"] != hashlib.sha256(content).hexdigest()
+                or saved["mode"] != current_mode
+            ):
+                return False
+        from .source_control import clean_head
+        if clean_head(source_root)["commit"] != previous_proof.source_revision:
+            return False
+        actual = read_original()
+        return (
+            type(actual) is LocalServiceReadback
+            and actual.pid == data["original_pid"]
+            and actual.start_ticks == data["original_start_ticks"]
+            and actual.version == previous_proof.build_version
+            and actual.commit == previous_proof.source_revision
+            and actual.manifest_sha256 == previous_proof.manifest_sha256
+            and actual.service_healthy is True
+            and actual.loaded_manifest_verified is True
+            and actual.durable_ack is True
+        )
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, LocalRecoveryError):
+        return False
+
+
 def run_independent_local_update(
     *, manager: object, approval: LocalReleaseApproval,
     previous_proof: LocalReleaseProof, previous_service: LocalServiceReadback,
@@ -618,6 +785,7 @@ def run_independent_local_update(
         raise LocalCutoverError("local service unit unavailable")
     source_root = None
     changed_source = False
+    pre_cutover_images: dict[str, tuple[bytes, int]] | None = None
     # CI-only phase diagnostics: no private path or exception message.
     b5_disposable = os.environ.get("RUNNER_MCP_B5_CI_ONLY") == "1"
     stage = "preflight"
@@ -637,6 +805,8 @@ def run_independent_local_update(
             raise LocalCutoverError("local updater has no dependency baseline")
         if manager.tests is None:
             raise LocalCutoverError("local updater test profiles unavailable")
+        # Snapshot exact bytes/modes BEFORE source sync and validation; no writes.
+        pre_cutover_images = _pre_cutover_images(manager.config_dir, unit_dropin)
         guard = (
             nullcontext() if admission_guard_held
             else manager.tests.project_source_guard(SELF_PROJECT)
@@ -731,6 +901,20 @@ def run_independent_local_update(
         LocalCutoverError, LocalRecoveryError, PackageInstallError,
         SelfUpdateError, SourceControlError, OSError, RuntimeError,
     ) as exc:
+        check = getattr(manager, "_last_local_validation", ())
+        check_name, check_id = check if (
+            type(check) is tuple and len(check) == 2
+            and check[0] in {"lint", "unit"}
+            and type(check[1]) is str
+            and re.fullmatch(r"[0-9a-f]{32}", check[1])
+        ) else ("unknown", "unknown")
+        print(
+            "LOCAL_UPDATE_FAILURE_STAGE=" + stage
+            + " exception_type=" + type(exc).__name__
+            + " update_job_id=" + approval.operation_id
+            + " check=" + check_name + " check_job_id=" + check_id,
+            flush=True,
+        )
         if b5_disposable:
             print("B5_CI_FAILURE_STAGE=" + stage
                   + " exception=" + type(exc).__name__, flush=True)
@@ -747,4 +931,16 @@ def run_independent_local_update(
                 raise LocalCutoverError(
                     "local update failed; source rollback UNVERIFIED"
                 ) from restore
+        if (
+            pre_cutover_images is not None
+            and source_root is not None
+            and _write_failed_before_cutover(
+                manager=manager, approval=approval, stage=stage, exc=exc,
+                source_root=source_root, unit_dropin=unit_dropin,
+                previous_proof=previous_proof,
+                previous_service=previous_service, read_restored=read_restored,
+                preimages=pre_cutover_images,
+            )
+        ):
+            raise LocalFailedBeforeCutover("FAILED_BEFORE_CUTOVER") from exc
         raise LocalCutoverError("local update denied or rolled back") from exc

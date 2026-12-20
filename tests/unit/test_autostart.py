@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,63 @@ from runner_mcp.completion_delivery import (
 from runner_mcp.config_manager import configure_github_mailbox
 from runner_mcp.github_watcher import GitHubWatcherCursorStore
 from runner_mcp.onboarding import SetupAnswers, install_private_configuration
+
+
+
+# #341: identical real systemd parser fixture in CI and isolated host pytest.
+# No host unit paths, user manager, or PATH replacement of systemd-analyze.
+_SYSTEMD_PARSER_TEST_TARGETS = frozenset({"sysinit.target", "network-online.target"})
+_SYSTEMD_PARSER_DEPENDENCIES = (
+    "After=", "Before=", "Wants=", "Requires=", "BindsTo=", "PartOf=",
+)
+
+
+def _verify_disposable_systemd_units(
+    tmp_path: Path, units: dict[str, str], executable: Path,
+) -> subprocess.CompletedProcess[str]:
+    """Parse original rendered bytes under a private --root fixture, never activate.
+
+    The synthetic executable is checked for file existence by systemd-analyze
+    but is NEVER executed; real executable/manager verification is separate.
+    """
+    analyze = shutil.which("systemd-analyze")
+    assert analyze is not None, "Linux qualification image must have systemd-analyze"
+    assert units and set(units).issubset(autostart_module.KNOWN_UNITS)
+    exe = executable.resolve(strict=True)
+    assert exe.is_file() and os.access(exe, os.X_OK)
+    assert exe.is_relative_to(tmp_path.resolve(strict=True))
+
+    root = tmp_path / "systemd-parser-root"
+    unit_directory = root / "etc/systemd/system"
+    unit_directory.mkdir(parents=True)
+    synthetic_exe = root / exe.relative_to("/")
+    synthetic_exe.parent.mkdir(parents=True, exist_ok=True)
+    synthetic_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    synthetic_exe.chmod(0o755)
+    for target in sorted(_SYSTEMD_PARSER_TEST_TARGETS):
+        (unit_directory / target).write_text(
+            f"[Unit]\nDescription=Test-only {target}\n", encoding="utf-8",
+        )
+
+    allowed_dependencies = set(units) | _SYSTEMD_PARSER_TEST_TARGETS
+    for name, contents in sorted(units.items()):
+        if name not in autostart_module.KNOWN_UNITS or not name.endswith(".service"):
+            raise ValueError("unknown unit in disposable systemd fixture")
+        for line in contents.splitlines():
+            if line.startswith(_SYSTEMD_PARSER_DEPENDENCIES):
+                if any(
+                    dep not in allowed_dependencies
+                    for dep in line.partition("=")[2].split()
+                ):
+                    raise ValueError("unknown dependency in disposable systemd fixture")
+        (unit_directory / name).write_text(contents, encoding="utf-8")
+
+    return subprocess.run(
+        [analyze, f"--root={root}", "verify",
+         *(f"/etc/systemd/system/{name}" for name in sorted(units))],
+        text=True, capture_output=True, timeout=30, check=False,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
+    )
 
 
 class FakeSystemctl:
@@ -281,8 +339,6 @@ def test_inactive_cron_server_peer_is_real_static_systemd_unit(
 ) -> None:
     from runner_mcp.autostart import render_inactive_cron_server_peer_unit
 
-    analyze = shutil.which("systemd-analyze")
-    assert analyze is not None, "Linux qualification image must have systemd-analyze"
     paths, executable = _private_config(tmp_path)
     monkeypatch.setattr(
         autostart_module, "configured_autostart_components",
@@ -294,9 +350,8 @@ def test_inactive_cron_server_peer_is_real_static_systemd_unit(
     )
     path = tmp_path / name
     path.write_text(contents, encoding="utf-8")
-    result = subprocess.run(
-        [analyze, "verify", str(path)], text=True, capture_output=True,
-        timeout=20, check=False,
+    result = _verify_disposable_systemd_units(
+        tmp_path, {name: path.read_text(encoding="utf-8")}, executable,
     )
     assert result.returncode == 0, result.stderr[-1200:]
     assert {p.name for p in tmp_path.iterdir() if p.suffix == ".service"} == {name}
@@ -320,8 +375,6 @@ def test_render_server_unit_contains_no_credentials(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd syntax qualification")
 def test_disposable_rendered_units_pass_real_systemd_parser(tmp_path: Path) -> None:
     """Validate real unit syntax/dependencies without a user manager or install."""
-    analyze = shutil.which("systemd-analyze")
-    assert analyze is not None, "Linux qualification image must have systemd-analyze"
     paths, executable = _private_config(tmp_path)
     tunnel_env = paths.config_dir / "tunnel.env"
     tunnel_env.write_text(
@@ -338,18 +391,13 @@ def test_disposable_rendered_units_pass_real_systemd_parser(tmp_path: Path) -> N
     assert set(units) == {SERVER_UNIT, TUNNEL_UNIT}
     sandbox = tmp_path / "candidates"
     sandbox.mkdir()
-    candidates = []
     for name, content in sorted(units.items()):
         target = sandbox / name
         target.write_text(content, encoding="utf-8")
-        candidates.append(str(target))
 
-    result = subprocess.run(
-        [analyze, "verify", *candidates],
-        text=True,
-        capture_output=True,
-        timeout=20,
-        check=False,
+    result = _verify_disposable_systemd_units(
+        tmp_path, {name: (sandbox / name).read_text(encoding="utf-8") for name in units},
+        executable,
     )
     assert result.returncode == 0, result.stderr[-1200:]
     assert "synthetic-qualification-key" not in result.stderr
@@ -365,8 +413,6 @@ def test_all_configured_roles_pass_real_systemd_parser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The complete known service graph must parse before any live cutover."""
-    analyze = shutil.which("systemd-analyze")
-    assert analyze is not None, "Linux qualification image must have systemd-analyze"
     paths, executable = _private_config(tmp_path)
     monkeypatch.setattr(
         autostart_module,
@@ -386,21 +432,16 @@ def test_all_configured_roles_pass_real_systemd_parser(
     assert set(units) == set(autostart_module.KNOWN_UNITS)
     sandbox = tmp_path / "candidate-graph"
     sandbox.mkdir()
-    paths_to_verify: list[str] = []
     for unit_name, content in sorted(units.items()):
         candidate = sandbox / unit_name
         candidate.write_text(content, encoding="utf-8")
-        paths_to_verify.append(str(candidate))
         assert "Restart=on-failure" in content
         assert "RestartSec=3" in content
         if unit_name != SERVER_UNIT:
             assert f"Requires={SERVER_UNIT}" in content
-    result = subprocess.run(
-        [analyze, "verify", *paths_to_verify],
-        text=True,
-        capture_output=True,
-        timeout=20,
-        check=False,
+    result = _verify_disposable_systemd_units(
+        tmp_path, {name: (sandbox / name).read_text(encoding="utf-8") for name in units},
+        executable,
     )
     assert result.returncode == 0, result.stderr[-1200:]
     assert {p.name for p in sandbox.iterdir()} == set(units)
@@ -409,8 +450,6 @@ def test_all_configured_roles_pass_real_systemd_parser(
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd syntax qualification")
 def test_disposable_systemd_parser_rejects_broken_execstart(tmp_path: Path) -> None:
     """A malformed candidate must fail before any real manager is involved."""
-    analyze = shutil.which("systemd-analyze")
-    assert analyze is not None, "Linux qualification image must have systemd-analyze"
     paths, executable = _private_config(tmp_path)
     good = render_user_units(config_dir=paths.config_dir, executable=executable)[
         SERVER_UNIT
@@ -422,12 +461,8 @@ def test_disposable_systemd_parser_rejects_broken_execstart(tmp_path: Path) -> N
     candidate = tmp_path / SERVER_UNIT
     candidate.write_text(broken, encoding="utf-8")
 
-    result = subprocess.run(
-        [analyze, "verify", str(candidate)],
-        text=True,
-        capture_output=True,
-        timeout=20,
-        check=False,
+    result = _verify_disposable_systemd_units(
+        tmp_path, {SERVER_UNIT: candidate.read_text(encoding="utf-8")}, executable,
     )
     assert result.returncode != 0
     assert candidate.read_text(encoding="utf-8") == broken
@@ -585,6 +620,22 @@ def test_optional_watchers_are_added_only_after_bootstrap(tmp_path: Path) -> Non
     assert "c" * 40 not in combined
     assert "github-watcher" in units[GITHUB_WATCHER_UNIT]
     assert "completion-watcher" in units[COMPLETION_WATCHER_UNIT]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd syntax qualification")
+def test_disposable_systemd_parser_refuses_unknown_dependency(tmp_path: Path) -> None:
+    """A missing dependency must not be manufactured into a green unit."""
+    paths, executable = _private_config(tmp_path)
+    rendered = render_user_units(config_dir=paths.config_dir, executable=executable)
+    original = rendered[SERVER_UNIT]
+    changed = original.replace(
+        "Wants=network-online.target", "Wants=unreviewed-parser-peer.service", 1,
+    )
+    assert changed != original
+    with pytest.raises(ValueError, match="unknown dependency"):
+        _verify_disposable_systemd_units(
+            tmp_path, {SERVER_UNIT: changed}, executable,
+        )
 
 
 def test_direct_systemd_install_refuses_active_managed_cron_before_any_writes(

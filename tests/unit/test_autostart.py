@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import shutil
 import subprocess
 import sys
@@ -54,6 +53,8 @@ def _verify_disposable_systemd_units(
     The synthetic executable is checked for file existence by systemd-analyze
     but is NEVER executed; real executable/manager verification is separate.
     """
+    import os
+
     analyze = shutil.which("systemd-analyze")
     assert analyze is not None, "Linux qualification image must have systemd-analyze"
     assert units and set(units).issubset(autostart_module.KNOWN_UNITS)
@@ -89,7 +90,6 @@ def _verify_disposable_systemd_units(
         [analyze, f"--root={root}", "verify",
          *(f"/etc/systemd/system/{name}" for name in sorted(units))],
         text=True, capture_output=True, timeout=30, check=False,
-        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
     )
 
 

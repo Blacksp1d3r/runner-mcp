@@ -40,7 +40,6 @@ from runner_mcp.github_watcher import GitHubWatcherCursorStore
 from runner_mcp.onboarding import SetupAnswers, install_private_configuration
 
 
-
 # #341: identical real systemd parser fixture in CI and isolated host pytest.
 # No host unit paths, user manager, or PATH replacement of systemd-analyze.
 _SYSTEMD_PARSER_TEST_TARGETS = frozenset({"sysinit.target", "network-online.target"})
@@ -81,12 +80,11 @@ def _verify_disposable_systemd_units(
         if name not in autostart_module.KNOWN_UNITS or not name.endswith(".service"):
             raise ValueError("unknown unit in disposable systemd fixture")
         for line in contents.splitlines():
-            if line.startswith(_SYSTEMD_PARSER_DEPENDENCIES):
-                if any(
-                    dep not in allowed_dependencies
-                    for dep in line.partition("=")[2].split()
-                ):
-                    raise ValueError("unknown dependency in disposable systemd fixture")
+            if line.startswith(_SYSTEMD_PARSER_DEPENDENCIES) and any(
+                dep not in allowed_dependencies
+                for dep in line.partition("=")[2].split()
+            ):
+                raise ValueError("unknown dependency in disposable systemd fixture")
         (unit_directory / name).write_text(contents, encoding="utf-8")
 
     return subprocess.run(

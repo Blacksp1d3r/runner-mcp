@@ -40,8 +40,6 @@ from runner_mcp.github_watcher import GitHubWatcherCursorStore
 from runner_mcp.onboarding import SetupAnswers, install_private_configuration
 
 
-# #341: identical real systemd parser fixture in CI and isolated host pytest.
-# No host unit paths, user manager, or PATH replacement of systemd-analyze.
 _SYSTEMD_PARSER_TEST_TARGETS = frozenset({"sysinit.target", "network-online.target"})
 _SYSTEMD_PARSER_DEPENDENCIES = (
     "After=", "Before=", "Wants=", "Requires=", "BindsTo=", "PartOf=",

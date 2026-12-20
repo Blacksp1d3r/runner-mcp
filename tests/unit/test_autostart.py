@@ -38,7 +38,6 @@ from runner_mcp.config_manager import configure_github_mailbox
 from runner_mcp.github_watcher import GitHubWatcherCursorStore
 from runner_mcp.onboarding import SetupAnswers, install_private_configuration
 
-
 _SYSTEMD_PARSER_TEST_TARGETS = frozenset({"sysinit.target", "network-online.target"})
 _SYSTEMD_PARSER_DEPENDENCIES = (
     "After=", "Before=", "Wants=", "Requires=", "BindsTo=", "PartOf=",

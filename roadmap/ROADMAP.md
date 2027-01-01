@@ -1,3 +1,8 @@
+<!-- RF_UPD_02_20270101 -->
+## 2027-01-01 — RF-UPD-02: B4/B5 met echte Fabric Agent MCP gekwalificeerd (0.1.257, bron/CI)
+
+PR #1170 (`9eac049e6ba02bd1c054a97f2c75106c96a1bc67`, release 0.1.257) vereist voor de bestaande B4-clients de echte `runner-fabric-agent-mcp`-identiteit met compatibility-preflight en laat de disposable B5-systemdfixture optioneel via de echte Fabric-coördinator lopen. Cross-repo run `53181701182` (Runner-Fabric PR #2746) bewees echte HTTP-B4-scenario's en echte user-systemd `.257→.258→.259`, rollback `.257` (`intent,failed`) en retry (`intent,done`). Geen echte host-/coordinatorconfiguratie gewijzigd; Fabric-register blijft in-memory. Details: `Runner-Fabric/docs/qualification/RF_UPD_02_CROSS_REPO_UPDATE_PROOF.md`.
+
 <!-- RF_UPD_01_20270101 -->
 ## 2027-01-01 — RF-UPD-01: B4-senderflush vóór coordinatorbesluit (bron)
 

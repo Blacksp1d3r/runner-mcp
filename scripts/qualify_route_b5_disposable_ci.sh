@@ -8,7 +8,8 @@ if [[ "$GITHUB_ACTIONS" != true || "$RUNNER_ENVIRONMENT" != github-hosted ||
   echo 'B5_CI_DENIED: not disposable GitHub-hosted systemd' >&2
   exit 1
 fi
-cd "$GITHUB_WORKSPACE"
+repo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+cd "$repo_root"
 base_sha="$(git rev-parse HEAD)"
 test "$base_sha" = "$EXACT_PR_HEAD"
 fabric_url="${RF_UPD_02_FABRIC_URL:-}"
@@ -61,7 +62,7 @@ mkdir -p "$unitdir" "$dropdir"
 sudo systemctl start "user@$(id -u).service"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 systemctl --user show-environment >/dev/null
-git clone -q --bare "$GITHUB_WORKSPACE" "$root/origin.git"
+git clone -q --bare "$repo_root" "$root/origin.git"
 git -C "$root/origin.git" update-ref refs/heads/main "$base_sha"
 git -C "$root/origin.git" symbolic-ref HEAD refs/heads/main
 # Only this disposable HOME rewrites fetches: source control still verifies
@@ -70,7 +71,7 @@ git config --global "url.file://$root/origin.git.insteadOf" \
   "https://github.com/Blacksp1d3r/runner-mcp.git"
 mkdir -p "$root/base-wheels" "$root/candidate-sources"
 python -m pip wheel --no-deps --no-build-isolation \
-  --wheel-dir "$root/base-wheels" "$GITHUB_WORKSPACE" >/dev/null
+  --wheel-dir "$root/base-wheels" "$repo_root" >/dev/null
 test "$(find "$root/base-wheels" -maxdepth 1 -name '*.whl' | wc -l)" = 1
 base_wheel="$(find "$root/base-wheels" -maxdepth 1 -name '*.whl' -print -quit)"
 git clone -q "$root/origin.git" "$root/candidate-sources/edit"

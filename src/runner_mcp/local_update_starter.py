@@ -583,6 +583,13 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
         task_end=lambda _job, _target, ok: record("taak.einde", ok),
     )
     outbox = LocalPulseOutbox(config_dir)
+    pulse_sender = None
+    if "fabric" in values.get("RUNNER_MCP_UPDATE_COORDINATORS", "none").split(","):
+        # Deliver the just-appended intent through the SAME configured Fabric
+        # transport before asking that Fabric to decide on it. No second
+        # sender, endpoint or credential is created; offline remains safe.
+        from .local_fabric_observer import configured_fabric_pulse_sender
+        pulse_sender = configured_fabric_pulse_sender(config_dir)
     manager = None
 
     def execute(granted: LocalReleaseApproval, job_id: str) -> LocalExecutionReadback:
@@ -622,6 +629,10 @@ def run_local_starter_once(config_dir: Path) -> bool | None:
             ),
             execute_independent=native,
             coordinators=coordinators,
+            flush_outbox=(
+                (lambda: outbox.flush(pulse_sender))
+                if pulse_sender is not None else None
+            ),
         )
         return LocalExecutionReadback(
             operation_id=job_id, target_commit=granted.target_commit,

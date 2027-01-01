@@ -166,7 +166,7 @@ def collect_current_fabric_pulse(config_dir: Path) -> LocalUpdatePulse | None:
         return None
 
 
-def _configured_fabric_sender(config_dir: Path):
+def configured_fabric_pulse_sender(config_dir: Path):
     """Reuse the already configured Fabric local MCP transport, if present.
 
     B4 must add the new ingest tool to Fabric. No AIfordable topology API is
@@ -212,7 +212,7 @@ def emit_current_fabric_heartbeat(config_dir: Path) -> bool:
             return False
         outbox = LocalPulseOutbox(config_dir)
         outbox.append(pulse)
-        send = _configured_fabric_sender(config_dir)
+        send = configured_fabric_pulse_sender(config_dir)
         if send is not None:
             outbox.flush(send)
         return True

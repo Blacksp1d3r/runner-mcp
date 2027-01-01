@@ -94,6 +94,117 @@ def test_no_coordinator_auto_and_durable_intent_done_order(tmp_path):
     assert [v["phase"] for v in outbox._read()] == ["intent", "done"]
 
 
+def test_configured_coordinator_sees_flushed_intent_before_decision(tmp_path):
+    from runner_mcp.local_update_telemetry import LocalPulseOutbox
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    outbox = LocalPulseOutbox(root)
+    sent = []
+    events = []
+
+    def send(event):
+        sent.append(event["phase"])
+        return True
+
+    def decide(op, _seconds):
+        assert sent == ["intent"]
+        assert outbox.queued_count() == 0
+        events.append("coordinator-asked-after-intent")
+        return CoordinationReply(
+            operation_id=op, decision="ok",
+            valid_until=datetime.now(UTC) + timedelta(hours=1),
+        )
+
+    assert run_coordinated_local_update(
+        approval=_grant(), risk=MachineRisk.MANAGED,
+        hooks=_hooks(events), outbox=outbox,
+        pulse=lambda phase, approval: _pulse(phase, operation=approval.operation_id),
+        hold_new_jobs=lambda: _hold(events),
+        execute_independent=lambda *_: events.append("native-executor") or True,
+        coordinators=[decide],
+        flush_outbox=lambda: outbox.flush(send),
+    )
+    assert sent == ["intent", "done"]
+    assert events == [
+        "taak.start", "admission-closed", "coordinator-asked-after-intent",
+        "actie.voor", "native-executor", "actie.na", "admission-open",
+        "taak.einde",
+    ]
+    assert outbox._read() == []
+
+
+def test_committed_update_survives_done_flush_failure(tmp_path):
+    from runner_mcp.local_update_telemetry import LocalPulseOutbox
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    outbox = LocalPulseOutbox(root)
+    flush_calls = []
+
+    def flush():
+        flush_calls.append(len(flush_calls))
+        if len(flush_calls) == 1:
+            assert outbox.flush(lambda _: True) == 1
+            return 1
+        raise RuntimeError("Fabric unavailable after commit")
+
+    def decide(op, _seconds):
+        return CoordinationReply(
+            operation_id=op, decision="ok",
+            valid_until=datetime.now(UTC) + timedelta(hours=1),
+        )
+
+    assert run_coordinated_local_update(
+        approval=_grant(), risk=MachineRisk.MANAGED,
+        hooks=_hooks([]), outbox=outbox,
+        pulse=lambda phase, approval: _pulse(phase, operation=approval.operation_id),
+        hold_new_jobs=lambda: _hold([]),
+        execute_independent=lambda *_: True,
+        coordinators=[decide],
+        flush_outbox=flush,
+    )
+    assert flush_calls == [0, 1]
+    assert [v["phase"] for v in outbox._read()] == ["done"]
+
+
+def test_no_coordinator_never_flushes_online(tmp_path):
+    from runner_mcp.local_update_telemetry import LocalPulseOutbox
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    outbox = LocalPulseOutbox(root)
+
+    def forbidden_flush():
+        raise AssertionError("local-only update must not require Fabric online")
+
+    assert run_coordinated_local_update(
+        approval=_grant(), risk=MachineRisk.PROTECTED,
+        hooks=_hooks([]), outbox=outbox,
+        pulse=lambda phase, approval: _pulse(phase, operation=approval.operation_id),
+        hold_new_jobs=lambda: _hold([]),
+        execute_independent=lambda *_: True,
+        flush_outbox=forbidden_flush,
+    )
+
+
+def test_failed_intent_flush_cannot_skip_coordinator_denial(tmp_path):
+    from runner_mcp.local_update_telemetry import LocalPulseOutbox
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    outbox = LocalPulseOutbox(root)
+    calls = []
+    with pytest.raises(HookedLocalUpdateDenied):
+        run_coordinated_local_update(
+            approval=_grant(), risk=MachineRisk.MANAGED,
+            hooks=_hooks(calls), outbox=outbox,
+            pulse=lambda phase, approval: _pulse(phase, operation=approval.operation_id),
+            hold_new_jobs=lambda: _hold(calls),
+            execute_independent=lambda *_: calls.append("FORBIDDEN"),
+            coordinators=[lambda *_: None],
+            flush_outbox=lambda: outbox.flush(lambda _: False),
+        )
+    assert "FORBIDDEN" not in calls
+    assert [v["phase"] for v in outbox._read()] == ["intent", "failed"]
+
+
 def test_protected_hold_never_enters_native_execution(tmp_path):
     from runner_mcp.local_update_telemetry import LocalPulseOutbox
     root = tmp_path / "private"

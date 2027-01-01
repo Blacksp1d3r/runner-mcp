@@ -57,13 +57,17 @@ def run_coordinated_local_update(
     execute_independent: Callable[[LocalReleaseApproval], bool],
     coordinators: Iterable[Callable[[str, float], CoordinationReply | None]] = (),
     decision_timeout_seconds: float = 30.0,
+    flush_outbox: Callable[[], object] | None = None,
 ) -> bool:
     """Owner-pinned local update; peers only delay/deny (never execute).
 
     An intent event is durably written while existing task admission is
-    blocked, BEFORE any install. A failed coordinator reply is not native
-    authority. Existing hooks wrap the action and always get terminal status.
-    No coordinator => local-only execution through identical safety guards.
+    blocked, BEFORE any install. If coordinators are configured and the
+    caller supplied the existing outbox flusher, that intent is delivered
+    first so Fabric can register the exact operation before deciding. A failed
+    flush or coordinator reply is not native authority. Existing hooks wrap the
+    action and always get terminal status. No coordinator => local-only
+    execution through identical safety guards.
     """
     if (
         type(approval) is not LocalReleaseApproval
@@ -72,20 +76,34 @@ def run_coordinated_local_update(
         or type(outbox) is not LocalPulseOutbox
         or not callable(pulse) or not callable(hold_new_jobs)
         or not callable(execute_independent)
+        or (flush_outbox is not None and not callable(flush_outbox))
     ):
         raise HookedLocalUpdateDenied("local update lifecycle not configured")
     operation = approval.operation_id
     target = approval.target_commit
     complete = False
+    peers = tuple(coordinators)
+
+    def flush_best_effort() -> None:
+        if not peers or flush_outbox is None:
+            return
+        try:
+            flush_outbox()
+        except (OSError, RuntimeError, TypeError, ValueError, TimeoutError):
+            # Offline Fabric must not bypass or fake a coordinator answer;
+            # decide below remains fail-closed and committed health wins.
+            pass
+
     hooks.task_start(operation, target)
     try:
         # Keep the SAME project admission guard across intent/approval/health,
         # not just during a source checkout update.
         with hold_new_jobs():
             outbox.append(pulse("intent", approval))
+            flush_best_effort()
             if not coordinate_update(
                 operation_id=operation, risk=risk,
-                coordinators=coordinators,
+                coordinators=peers,
                 timeout_seconds=decision_timeout_seconds,
             ):
                 raise HookedLocalUpdateDenied("configured coordinator held update")
@@ -101,6 +119,7 @@ def run_coordinated_local_update(
                 _best_effort_completed_report(
                     lambda: outbox.append(pulse("done", approval)),
                 )
+                _best_effort_completed_report(flush_best_effort)
                 return True
             finally:
                 if complete:
@@ -115,6 +134,7 @@ def run_coordinated_local_update(
         # reconciled from the next full observed heartbeat.
         if not complete:
             outbox.append(pulse("failed", approval))
+            _best_effort_completed_report(flush_best_effort)
         raise
     finally:
         if complete:

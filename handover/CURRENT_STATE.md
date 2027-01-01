@@ -1,3 +1,8 @@
+<!-- RF_UPD_01_20270101 -->
+## 2027-01-01 — RF-UPD-01: coordinator ziet eerst duurzame intent; bron alleen
+
+`run_coordinated_local_update` flusht de bestaande outbox vóór de coordinatorvraag wanneer een coordinator is geconfigureerd; terminale `done`/`failed` volgen best-effort via dezelfde bestaande Fabric-sender. De lokale commit blijft leidend bij telemetrie-uitval. Geen nieuwe sender/updater/controller/auth; geen productie- of labhostactie, geen coordinatorconfiguratie gewijzigd. Lokaal is de volgorde met een in-memory outbox-stand-in bewezen (`RUNNER_MCP_B4_FLUSH_LOGIC=PASS`); POSIX-outbox/systemd-B5 en exact-head CI blijven de GitHub-gates. Zie `Runner-Fabric/docs/qualification/RF_UPD_01_LOCAL_UPDATE_COORDINATION.md`.
+
 <!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
 ## 2026-12-13 — #341 post-bootstrap actuele werkelijkheid versus private sourcefix
 

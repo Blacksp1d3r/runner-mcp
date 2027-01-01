@@ -1,3 +1,8 @@
+<!-- RF_UPD_01_20270101 -->
+## 2027-01-01 — RF-UPD-01 overdracht (B4-senderflush)
+
+**Bron:** `work/rf-upd-01` laat de bestaande outbox de `intent` flushen vóór de coordinatorvraag en terminale events best-effort erna; geen tweede sender of credential. **Lokaal:** Ruff PASS; volgorde/uitval met in-memory outbox-stand-in PASS; echte 0.1.255-payload door Fabric-receiver PASS. **Niet uitgevoerd:** POSIX-outbox-/systemd-B5-test en exact-head GitHub CI (Windows-werkplek mist `fcntl`/`geteuid`), geen host-/coordinatorwijziging. **Volgende:** CI op Runner-MCP en Runner-Fabric PR's, daarna de aparte cross-repo disposable B5-proef. Doc: `Runner-Fabric/docs/qualification/RF_UPD_01_LOCAL_UPDATE_COORDINATION.md`.
+
 <!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
 ## 2026-12-13 — #341 AF428 hervat, geen live automatische update (overdracht)
 

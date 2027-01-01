@@ -1,3 +1,8 @@
+<!-- RF_UPD_01_20270101 -->
+## 2027-01-01 — RF-UPD-01: B4-senderflush vóór coordinatorbesluit (bron)
+
+De bestaande B3b-outbox flusht de zojuist duurzaam vastgelegde `intent` nu via de al geconfigureerde Fabric-sender vóór `local_update_coordination_decide` wordt gevraagd; `done`/`failed` worden na toevoeging best-effort geflusht. Een mislukte flush na een geslaagde lokale commit maakt die commit nooit ongedaan en een offline Fabric blijft voor managed/protected fail-closed. Geen nieuwe sender, endpoint, credential, updater of scheduler; geen hostactie. Bijbehorende Fabric B4-ontvangst en resterende cross-repo B5-CI: `Runner-Fabric/docs/qualification/RF_UPD_01_LOCAL_UPDATE_COORDINATION.md`.
+
 <!-- AF428_POST_BOOTSTRAP_OWNER_SOURCE_2026_12_13 -->
 ## 2026-12-13 — #341 automatische opvolgupdate na BOOTSTRAP-0: opnieuw ACTIEF
 

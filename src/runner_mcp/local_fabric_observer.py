@@ -218,7 +218,3 @@ def emit_current_fabric_heartbeat(config_dir: Path) -> bool:
         return True
     except (OSError, RuntimeError, TypeError, ValueError):
         return False
-
-
-# Existing private name retained for internal callers and focused tests.
-_configured_fabric_sender = configured_fabric_pulse_sender

@@ -1,0 +1,106 @@
+name: RF-UPD-02 cross-repo B4/B5 update qualification
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rf-upd-02-cross-repo.yml"
+      - "scripts/qualify_route_b5_disposable_ci.sh"
+      - "src/runner_mcp/local_fabric_observer.py"
+      - "src/runner_mcp/local_update_hooks.py"
+      - "src/runner_mcp/local_update_starter.py"
+      - "src/runner_mcp/local_update_telemetry.py"
+      - "src/runner_mcp/local_update_approval.py"
+      - "pyproject.toml"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/rf-upd-02-cross-repo.yml"
+      - "scripts/qualify_route_b5_disposable_ci.sh"
+      - "src/runner_mcp/local_fabric_observer.py"
+      - "src/runner_mcp/local_update_hooks.py"
+      - "src/runner_mcp/local_update_starter.py"
+      - "src/runner_mcp/local_update_telemetry.py"
+      - "src/runner_mcp/local_update_approval.py"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-mcp-rf-upd-02-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  real-fabric-agent-with-b5:
+    name: Real Fabric Agent MCP + Runner-MCP B4/B5 systemd update
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact Runner-MCP candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Checkout Runner-Fabric cross-repo fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Blacksp1d3r/Runner-Fabric
+          ref: work/rf-upd-02
+          path: runner-fabric
+          persist-credentials: false
+
+      - name: Set up existing project Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install only existing declared CI dependencies
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: |
+          python -m pip install -e '.[dev]'
+          python -m pip install -e './runner-fabric[dev]'
+
+      - name: Start real Fabric Agent MCP and run B4 integration plus B5 systemd updates
+        shell: bash
+        env:
+          RUNNER_MCP_B5_CI_ONLY: "1"
+          EXACT_PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RF_UPD_02_PORT: "19020"
+          RF_UPD_02_BEARER: "tttttttttttttttttttttttttttttttttttttttt"
+          RF_UPD_02_FABRIC_BEARER: "tttttttttttttttttttttttttttttttttttttttt"
+          RF_UPD_02_TARGET_ASSET: "AF-HOST-0001"
+          RF_UPD_02_TARGET_SERVICE: "AF-SVC-0001"
+          RF_UPD_02_TARGET_REVISION: "rev:one"
+          RF_UPD_02_ROSTER: "AF-HOST-0001|AF-SVC-0001|rev:one,AF-VM-0001|AF-SVC-0003|rev:one"
+          RF_UPD_02_ADMITTED: "AF-HOST-0001|AF-SVC-0001|rev:one,AF-VM-0001|AF-SVC-0003|rev:one"
+          RF_UPD_02_POLICY: "ok"
+        run: |
+          set -Eeuo pipefail
+          python runner-fabric/scripts/rf_upd_02_fabric_agent_server.py \
+            > "$RUNNER_TEMP/rf-upd-02-fabric-agent.log" 2>&1 &
+          fabric_pid=$!
+          trap 'kill "$fabric_pid" 2>/dev/null || true; wait "$fabric_pid" 2>/dev/null || true' EXIT
+          python - <<'PY'
+          import socket, time
+          deadline = time.monotonic() + 30
+          while time.monotonic() < deadline:
+              try:
+                  with socket.create_connection(("127.0.0.1", 19020), timeout=0.5):
+                      print("RF_UPD_02_FABRIC_AGENT_PROCESS=PASS")
+                      break
+              except OSError:
+                  time.sleep(0.1)
+          else:
+              raise SystemExit("Fabric Agent MCP did not start")
+          PY
+          export RF_UPD_02_FABRIC_URL="http://127.0.0.1:${RF_UPD_02_PORT}/mcp"
+          echo "RF_UPD_02_B4_INTEGRATION_START=PASS"
+          python -m pytest runner-fabric/tests/integration/test_rf_upd_02_cross_repo.py -q
+          echo "RF_UPD_02_B4_INTEGRATION=PASS"
+          bash scripts/qualify_route_b5_disposable_ci.sh
+          echo "RF_UPD_02_B5_SYSTEMD_INTEGRATION=PASS"

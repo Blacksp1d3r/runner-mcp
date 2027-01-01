@@ -11,6 +11,11 @@ fi
 cd "$GITHUB_WORKSPACE"
 base_sha="$(git rev-parse HEAD)"
 test "$base_sha" = "$EXACT_PR_HEAD"
+fabric_url="${RF_UPD_02_FABRIC_URL:-}"
+fabric_bearer="${RF_UPD_02_FABRIC_BEARER:-}"
+if [[ -n "$fabric_url" || -n "$fabric_bearer" ]]; then
+  test -n "$fabric_url" && test -n "$fabric_bearer"
+fi
 read -r base_version candidate_version second_version < <(python - <<'PY_VERSIONS'
 import tomllib
 v = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
@@ -127,6 +132,15 @@ install_private_configuration(
 )
 PY_CONFIG
   echo 'RUNNER_MCP_MACHINE_RISK=experiment' >> "$cfg/runner-mcp.env"
+  if [[ -n "$fabric_url" ]]; then
+    # RF-UPD-02: use the real existing Fabric bridge/coordinator transport.
+    # The Fabric Agent MCP process is started by the disposable CI job.
+    cat >> "$cfg/runner-mcp.env" <<EOF
+RUNNER_MCP_FABRIC_RESOURCE_URL=$fabric_url
+RUNNER_MCP_FABRIC_BEARER_TOKEN=$fabric_bearer
+RUNNER_MCP_UPDATE_COORDINATORS=fabric
+EOF
+  fi
   chmod 0600 "$cfg/runner-mcp.env"
   mkdir -p "$release"
   python -m venv --system-site-packages "$release/venv"
@@ -354,6 +368,40 @@ verify_starter_binding() {
   echo "B5_STARTER_BOUND=PASS $ver $sha"
 }
 
+verify_fabric_register() {
+  local op="$1" expected="$2"
+  test -n "$fabric_url"
+  python - "$fabric_url" "$fabric_bearer" "$op" "$expected" <<'PY_FABRIC_REGISTER'
+import sys
+from runner_mcp.bridge_mcp_executor import LocalMCPClient, LocalMCPConfig
+url, token, operation, expected = sys.argv[1:]
+client = LocalMCPClient(
+    LocalMCPConfig(endpoint=url, bearer_token=token, request_timeout_seconds=30),
+    allowed_tools=frozenset({"get_facts", "get_fleet_versions"}),
+    required_tools=frozenset({"get_facts", "get_fleet_versions"}),
+    client_name="runner-mcp-b5-fabric-verify",
+    compatibility_preflight=True,
+    expected_component_id="runner-fabric-agent-mcp",
+)
+register = client._call_tool(
+    "get_facts", {"field": f"local_update.{operation}.events"},
+)
+assert register.get("state") == "observed", "Fabric register missing operation"
+assert register.get("operation_id") == operation
+assert register.get("durability") == "in_memory_process_only"
+phases = [row.get("phase") for row in register.get("events", [])]
+assert phases == expected.split(","), f"unexpected Fabric phases: {phases}"
+decision = register.get("coordinator_decision") or {}
+if "done" in phases:
+    assert decision.get("decision") == "ok", "done without Fabric ok receipt"
+assert register.get("mutation_permitted") is False
+print(
+    "RF_UPD_02_B5_FABRIC_REGISTER=PASS",
+    f"phases={','.join(phases)}", f"durability={register.get('durability')}",
+)
+PY_FABRIC_REGISTER
+}
+
 wait_starter_idle() {
   local state
   for i in {1..30}; do
@@ -492,6 +540,9 @@ assert (cfg.parent / "releases" / commit / "release-manifest.json").is_file()
 PY_GOOD
     wait_starter_idle
     verify_starter_binding "$cfg" "$commit" "$candidate_version"
+    if [[ -n "$fabric_url" ]]; then
+      verify_fabric_register "$op" "intent,done"
+    fi
     echo 'B5_REAL_SYSTEMD_GOOD_BASE_TO_FIRST=PASS'
     # A *second* timer-owned real update, from the newly active .250
     # executable, to a different owner-granted .251 candidate.
@@ -524,6 +575,9 @@ PY_NEXT
     test -f "$root/good/releases/$next/release-manifest.json"
     wait_starter_idle
     verify_starter_binding "$cfg" "$next" "$second_version"
+    if [[ -n "$fabric_url" ]]; then
+      verify_fabric_register "$second_op" "intent,done"
+    fi
     echo 'B5_REAL_SYSTEMD_SECOND_FIRST_TO_SECOND=PASS'
   else
     test "$terminal" = failed
@@ -538,6 +592,9 @@ PY_BAD
     cmp -s "$drop" "$root/$scenario/original-dropin"
     wait_starter_idle
     verify_starter_binding "$cfg" "$base_sha" "$base_version"
+    if [[ -n "$fabric_url" ]]; then
+      verify_fabric_register "$op" "intent,failed"
+    fi
     echo 'B5_REAL_SYSTEMD_ROOT_DRILL_ROLLBACK=PASS'
     # Removing a root drill allows a NEW owner-granted operation with the
     # exact retained, previously FAILED and fully verified target wheel.
@@ -562,6 +619,9 @@ PY_RETRY
     verify_live_status "$cfg" "$commit" "$candidate_version"
     wait_starter_idle
     verify_starter_binding "$cfg" "$commit" "$candidate_version"
+    if [[ -n "$fabric_url" ]]; then
+      verify_fabric_register "$retry_op" "intent,done"
+    fi
     echo 'B5_REAL_SYSTEMD_ROOT_DRILL_REMOVED_SAME_WHEEL_RETRY=PASS'
   fi
   systemctl --user disable --now runner-mcp-local-update.timer >/dev/null

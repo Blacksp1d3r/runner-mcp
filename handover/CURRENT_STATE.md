@@ -1,3 +1,8 @@
+<!-- RF_UPD_02_20270101 -->
+## 2027-01-01 — RF-UPD-02: echte Fabric Agent MCP + B4/B5 bewezen; 0.1.257 bron/CI
+
+De B4-sender/coördinator gebruikt nu de werkelijke Fabric Agent MCP-identiteit `runner-fabric-agent-mcp` met compatibility-preflight; de B5-fixture kan met `RUNNER_MCP_UPDATE_COORDINATORS=fabric` via de bestaande Fabric-bridge lopen en verifieert het echte Fabric-register. Cross-repo run `53181701182` is groen met echte timer-updates `.257→.258→.259`, rollback `.257` (`intent,failed`) en geslaagde retry (`intent,done`). Geen productie-/labhostactie, geen echte coordinatorinstelling. Details: `Runner-Fabric/docs/qualification/RF_UPD_02_CROSS_REPO_UPDATE_PROOF.md`.
+
 <!-- RF_UPD_01_20270101 -->
 ## 2027-01-01 — RF-UPD-01: coordinator ziet eerst duurzame intent; bron alleen
 

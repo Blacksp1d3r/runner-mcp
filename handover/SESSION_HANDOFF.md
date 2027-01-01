@@ -1,3 +1,8 @@
+<!-- RF_UPD_02_20270101 -->
+## 2027-01-01 — RF-UPD-02 overdracht (cross-repo B4/B5 gekwalificeerd)
+
+**Bron/CI:** PR #1170 merge `9eac049e…`, release 0.1.257: B4-clients op `runner-fabric-agent-mcp` + `compatibility_preflight=True`; B5-fixture repo-root-onafhankelijk en optioneel met echte Fabric-coördinatie/registercontrole. Cross-repo run `53181701182` (Fabric PR #2746) SUCCESS voor B4 en echte user-systemd B5 `.257→.258→.259`, rollback `.257` en retry `.258`. **Niet gedaan:** geen productie-/labhostactie, geen echte coordinatorinstelling, geen durable Fabric-opslag. **Volgende:** alleen bestaande eigenaarsvrijgave voor hostuitrol; A6/A7-fysiek bewijs apart. Doc: `Runner-Fabric/docs/qualification/RF_UPD_02_CROSS_REPO_UPDATE_PROOF.md`.
+
 <!-- RF_UPD_01_20270101 -->
 ## 2027-01-01 — RF-UPD-01 overdracht (B4-senderflush)
 

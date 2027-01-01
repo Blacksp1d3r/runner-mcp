@@ -331,7 +331,8 @@ def _configured_coordinators(settings, values, grant, risk):
                     allowed_tools=frozenset({"local_update_coordination_decide"}),
                     required_tools=frozenset({"local_update_coordination_decide"}),
                     client_name="runner-mcp-local-update-coordination",
-                    expected_component_id="runner-fabric",
+                    compatibility_preflight=True,
+                    expected_component_id="runner-fabric-agent-mcp",
                 )
                 response = client._call_tool(
                     "local_update_coordination_decide",

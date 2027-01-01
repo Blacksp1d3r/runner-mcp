@@ -185,8 +185,8 @@ def configured_fabric_pulse_sender(config_dir: Path):
             allowed_tools=frozenset({"runtime_pulse_ingest"}),
             required_tools=frozenset({"runtime_pulse_ingest"}),
             client_name="runner-mcp-fabric-runtime-heartbeat",
-            compatibility_preflight=False,
-            expected_component_id="runner-fabric",
+            compatibility_preflight=True,
+            expected_component_id="runner-fabric-agent-mcp",
         )
         def send(payload):
             raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()

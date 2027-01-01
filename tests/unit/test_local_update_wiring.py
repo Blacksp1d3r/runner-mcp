@@ -60,6 +60,52 @@ def test_fabric_pulse_continues_if_tunnel_attestation_is_unavailable():
     assert calls == ["offline-buffered"]
 
 
+def test_b4_fabric_clients_require_verified_agent_mcp_identity(monkeypatch):
+    captured = []
+
+    class FakeClient:
+        def __init__(self, config, **kwargs):
+            captured.append(kwargs)
+
+        def _call_tool(self, name, arguments):
+            assert name == "local_update_coordination_decide"
+            return {
+                "operation_id": arguments["operation_id"], "decision": "ok",
+                "valid_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            }
+
+    settings = SimpleNamespace(
+        fabric_resource_url="http://127.0.0.1:9020/mcp",
+        fabric_bearer_token="t" * 40,
+    )
+    monkeypatch.setattr(fabric, "LocalMCPClient", FakeClient)
+    monkeypatch.setattr(
+        fabric, "read_private_runtime",
+        lambda _: (
+            SimpleNamespace(env_file=Path("/virtual/runner-mcp.env")),
+            settings, None,
+        ),
+    )
+    assert fabric.configured_fabric_pulse_sender(Path("/virtual")) is not None
+    assert captured[-1]["compatibility_preflight"] is True
+    assert captured[-1]["expected_component_id"] == "runner-fabric-agent-mcp"
+
+    monkeypatch.setattr(starter, "LocalMCPClient", FakeClient)
+    grant = SimpleNamespace(
+        source_commit=BASE, target_commit=TARGET,
+        source_version="0.1.256", target_version="0.1.257",
+    )
+    coordinators = starter._configured_coordinators(
+        settings, {"RUNNER_MCP_UPDATE_COORDINATORS": "fabric"},
+        grant, starter.MachineRisk.MANAGED,
+    )
+    assert len(coordinators) == 1
+    reply = coordinators[0](OPERATION, 5.0)
+    assert reply.decision == "ok"
+    assert captured[-1]["compatibility_preflight"] is True
+    assert captured[-1]["expected_component_id"] == "runner-fabric-agent-mcp"
+
+
 def test_fabric_pulse_requires_manifest_verified_current_process(monkeypatch):
     cfg = Path("/virtual")
     observed = []
